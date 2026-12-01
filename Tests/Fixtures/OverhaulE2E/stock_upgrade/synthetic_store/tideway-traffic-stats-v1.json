@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-11-25T16:00:00Z",
+  "allTime": {
+    "connectionCount": 42,
+    "downloadBytes": 104857600,
+    "uploadBytes": 10485760,
+    "tuples": [
+      {
+        "connectionCount": 42,
+        "downloadBytes": 104857600,
+        "uploadBytes": 10485760,
+        "key": {
+          "hostKey": "api.example.com",
+          "l7Protocol": "TLS",
+          "policyChain": ["hy2-gaming", "Proxy"],
+          "policyGroup": "Proxy",
+          "policyKey": "hy2-gaming",
+          "processKey": "/Applications/Example.app",
+          "protocolKey": "TCP",
+          "ruleKey": "FINAL"
+        }
+      }
+    ]
+  },
+  "dailyBuckets": {},
+  "archivedMonthlyBuckets": {},
+  "policyMetadata": {},
+  "processMetadata": {},
+  "protocolMetadata": {},
+  "watermarks": {}
+}

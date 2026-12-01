@@ -1,0 +1,18 @@
+#!name=po0 防火墙自动加白（汐流相容版）
+#!desc=針對汐流 macOS 調適的 po0 防火牆自動加白模組：明確標示 mac 平台與參數說明，保留 cron / network-changed / generic 面板刷新與直連 API 規則。
+#!category=po0
+#!author=reallinzc (Xiliu adapted)
+#!system=mac
+#!arguments=tokens:""
+#!arguments-desc=tokens: po0 防火墙 API token（pgnfw_ 开头），多台机器用英文逗号 , 分割；可选 @槽位（如 pgnfw_xxx@0）
+
+[Rule]
+IP-CIDR,124.221.69.228/32,DIRECT,no-resolve
+
+[Script]
+po0-fw-cron = type=cron,cronexp="*/10 * * * *",engine=jsc,script-path=po0-firewall-whitelist.js,timeout=60,argument="tokens={{{tokens}}}"
+po0-fw-event = type=event,event-name=network-changed,engine=jsc,script-path=po0-firewall-whitelist.js,timeout=60,argument="tokens={{{tokens}}}"
+po0-fw-panel = type=generic,engine=jsc,script-path=po0-firewall-whitelist.js,timeout=60,argument="tokens={{{tokens}}}"
+
+[Panel]
+po0-fw = script-name=po0-fw-panel,title=po0 防火墙加白,content=点击刷新,update-interval=300

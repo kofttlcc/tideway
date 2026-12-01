@@ -1,0 +1,9 @@
+.build/
+.backups/
+_cold_archive_20261114/
+docs/evidence/
+Vendor/go-modules/
+Resources/Catalog/native-catalog.json
+Resources/Catalog/native-catalog.json.zlib
+Sources/XiliuNativeUI/Resources/Catalog/native-catalog.json
+Sources/XiliuNativeUI/Resources/Catalog/native-catalog.json.zlib

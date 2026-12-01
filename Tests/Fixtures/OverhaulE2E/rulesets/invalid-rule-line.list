@@ -1,0 +1,5 @@
+# Invalid classical rule lines for preflight rejection testing
+UNKNOWN-DIRECTIVE,example.com
+IP-CIDR,999.999.999.999/33
+DST-PORT,not-a-number
+DOMAIN-REGEX,[unclosed-regex

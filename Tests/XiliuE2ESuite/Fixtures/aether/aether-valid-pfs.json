@@ -1,0 +1,47 @@
+{
+  "log": {
+    "level": "info",
+    "timestamp": true
+  },
+  "inbounds": [
+    {
+      "type": "mixed",
+      "tag": "mixed-in",
+      "listen": "127.0.0.1",
+      "listen_port": 17891,
+      "set_system_proxy": false
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "DIRECT",
+      "domain_resolver": "system"
+    },
+    {
+      "type": "aether",
+      "tag": "Aether-PFS",
+      "server": "127.0.0.1",
+      "server_port": 18445,
+      "password": "aether-passphrase-sixteen-plus-chars",
+      "cipher": "chacha20-poly1305",
+      "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE=",
+      "heartbeat_interval": "-1s",
+      "disable_shaping": true,
+      "udp_over_tcp": true
+    }
+  ],
+  "dns": {
+    "servers": [
+      {
+        "type": "local",
+        "tag": "system"
+      }
+    ],
+    "final": "system",
+    "strategy": "prefer_ipv4"
+  },
+  "route": {
+    "final": "Aether-PFS"
+  }
+}

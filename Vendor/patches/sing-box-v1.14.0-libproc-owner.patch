@@ -1,0 +1,273 @@
+--- a/adapter/inbound.go
++++ b/adapter/inbound.go
+@@ -71,9 +71,12 @@
+ 	// cache
+ 
+ 	// Deprecated: implement in rule action
+-	InboundDetour             string
+-	LastInbound               string
+-	OriginDestination         M.Socksaddr
++	InboundDetour     string
++	LastInbound       string
++	OriginDestination M.Socksaddr
++	// Physical proxy transport endpoint, used only for process lookup.
++	ProcessLookupDestination  M.Socksaddr
++	ProcessLookupNetwork      string
+ 	RouteOriginalDestination  M.Socksaddr
+ 	UDPDisableDomainUnmapping bool
+ 	UDPConnect                bool
+--- a/protocol/mixed/inbound.go
++++ b/protocol/mixed/inbound.go
+@@ -17,6 +17,7 @@
+ 	"github.com/sagernet/sing/common"
+ 	"github.com/sagernet/sing/common/auth"
+ 	E "github.com/sagernet/sing/common/exceptions"
++	M "github.com/sagernet/sing/common/metadata"
+ 	N "github.com/sagernet/sing/common/network"
+ 	"github.com/sagernet/sing/protocol/http"
+ 	"github.com/sagernet/sing/protocol/socks"
+@@ -134,6 +135,8 @@
+ func (h *Inbound) newUserConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
+ 	metadata.Inbound = h.Tag()
+ 	metadata.InboundType = h.Type()
++	metadata.ProcessLookupDestination = M.SocksaddrFromNet(conn.LocalAddr()).Unwrap()
++	metadata.ProcessLookupNetwork = N.NetworkName(conn.LocalAddr().Network())
+ 	user, loaded := auth.UserFromContext[string](ctx)
+ 	if !loaded {
+ 		h.logger.InfoContext(ctx, "inbound connection to ", metadata.Destination)
+@@ -148,6 +151,8 @@
+ func (h *Inbound) streamUserPacketConnection(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
+ 	metadata.Inbound = h.Tag()
+ 	metadata.InboundType = h.Type()
++	metadata.ProcessLookupDestination = M.SocksaddrFromNet(conn.LocalAddr()).Unwrap()
++	metadata.ProcessLookupNetwork = N.NetworkName(conn.LocalAddr().Network())
+ 	user, loaded := auth.UserFromContext[string](ctx)
+ 	if !loaded {
+ 		if !metadata.Destination.IsValid() {
+--- a/route/process_cache.go
++++ b/route/process_cache.go
+@@ -40,12 +40,16 @@
+ 		return
+ 	}
+ 	var originDestination netip.AddrPort
+-	if metadata.OriginDestination.IsValid() {
++	lookupNetwork := metadata.Network
++	if metadata.ProcessLookupDestination.IsIP() && (metadata.ProcessLookupNetwork == "tcp" || metadata.ProcessLookupNetwork == "udp") {
++		originDestination = metadata.ProcessLookupDestination.AddrPort()
++		lookupNetwork = metadata.ProcessLookupNetwork
++	} else if metadata.OriginDestination.IsValid() {
+ 		originDestination = metadata.OriginDestination.AddrPort()
+ 	} else if metadata.Destination.IsIP() {
+ 		originDestination = metadata.Destination.AddrPort()
+ 	}
+-	processInfo, err := r.findProcessInfoCached(ctx, metadata.Network, metadata.Source.AddrPort(), originDestination)
++	processInfo, err := r.findProcessInfoCached(ctx, lookupNetwork, metadata.Source.AddrPort(), originDestination)
+ 	if err != nil {
+ 		r.logger.InfoContext(ctx, "failed to search process: ", err)
+ 		return
+--- a/common/process/searcher_darwin_shared.go
++++ b/common/process/searcher_darwin_shared.go
+@@ -73,7 +73,11 @@
+ }
+ 
+ func FindDarwinConnectionOwner(network string, source netip.AddrPort, destination netip.AddrPort) (*adapter.ConnectionOwner, error) {
+-	return sharedDarwinConnectionFinder.find(network, source, destination)
++	owner, err := sharedDarwinConnectionFinder.find(network, source, destination)
++	if err == ErrNotFound {
++		return findDarwinLibprocOwner(N.NetworkName(network), source, destination)
++	}
++	return owner, err
+ }
+ 
+ func (f *darwinConnectionFinder) find(network string, source netip.AddrPort, destination netip.AddrPort) (*adapter.ConnectionOwner, error) {
+--- /dev/null
++++ b/common/process/searcher_darwin_libproc.go
+@@ -0,0 +1,61 @@
++//go:build darwin && cgo
++
++package process
++
++/*
++#cgo LDFLAGS: -lbsm
++#include "socket_owner.h"
++*/
++import "C"
++
++import (
++	"github.com/sagernet/sing-box/adapter"
++	"net/netip"
++	"sync"
++	"time"
++	"unsafe"
++)
++
++var libprocScanLock sync.Mutex
++var libprocNextScan time.Time
++
++// No extra cache. Concurrent misses fail closed instead of queuing scans.
++func findDarwinLibprocOwner(network string, source, destination netip.AddrPort) (*adapter.ConnectionOwner, error) {
++	if (network != "tcp" && network != "udp") || !source.IsValid() || source.Port() == 0 || source.Addr().Zone() != "" || destination.Addr().Zone() != "" {
++		return nil, ErrNotFound
++	}
++	source = normalizeDarwinAddrPort(source)
++	destination = normalizeDarwinAddrPort(destination)
++	if destination.IsValid() && source.Addr().BitLen() != destination.Addr().BitLen() {
++		return nil, ErrNotFound
++	}
++	if !libprocScanLock.TryLock() {
++		return nil, ErrNotFound
++	}
++	defer libprocScanLock.Unlock()
++	if time.Now().Before(libprocNextScan) {
++		return nil, ErrNotFound
++	}
++	// At most ten scans per second, and a pause after expensive scans.
++	defer func() { libprocNextScan = time.Now().Add(100 * time.Millisecond) }()
++	var q C.xiliu_socket_query
++	if network == "udp" {
++		q.udp = 1
++	}
++	if source.Addr().Is6() {
++		q.ipv6 = 1
++	}
++	q.local_port = C.uint16_t(source.Port())
++	copy(unsafe.Slice((*byte)(unsafe.Pointer(&q.local[0])), 16), source.Addr().AsSlice())
++	if destination.IsValid() {
++		q.destination = 1
++		q.remote_port = C.uint16_t(destination.Port())
++		copy(unsafe.Slice((*byte)(unsafe.Pointer(&q.remote[0])), 16), destination.Addr().AsSlice())
++	}
++	var path [4096]C.char
++	var uid C.uint32_t
++	if C.xiliu_socket_owner(&q, &path[0], &uid) != 1 {
++		return nil, ErrNotFound
++	}
++	return &adapter.ConnectionOwner{UserId: int32(uid), ProcessPath: C.GoString(&path[0])}, nil
++}
+--- /dev/null
++++ b/common/process/searcher_darwin_libproc_nocgo.go
+@@ -0,0 +1,12 @@
++//go:build darwin && !cgo
++
++package process
++
++import (
++	"github.com/sagernet/sing-box/adapter"
++	"net/netip"
++)
++
++func findDarwinLibprocOwner(network string, source, destination netip.AddrPort) (*adapter.ConnectionOwner, error) {
++	return nil, ErrNotFound
++}
+--- /dev/null
++++ b/common/process/socket_owner.c
+@@ -0,0 +1,99 @@
++//go:build darwin && cgo
++
++#include "socket_owner.h"
++#include <libproc.h>
++#include <sys/proc_info.h>
++#include <sys/proc.h>
++#include <sys/socket.h>
++#include <arpa/inet.h>
++#include <mach/mach.h>
++#include <bsm/libbsm.h>
++#include <errno.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++#include <unistd.h>
++
++#define MAX_PIDS 4096
++#define MAX_FDS 8192
++#define MAX_TOTAL_FDS 65536
++#define SCAN_NS 100000000ULL
++static int expired(uint64_t deadline) { uint64_t now=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);return !now || now>=deadline; }
++static int order_pid(const void *a,const void *b) { pid_t x=*(const pid_t *)a,y=*(const pid_t *)b;return (x>y)-(x<y); }
++static int inventory(pid_t *pids,uid_t uid) {
++    int bytes=proc_listpids(PROC_UID_ONLY,uid,pids,(MAX_PIDS+1)*sizeof(*pids));
++    if(bytes<=0 || bytes%(int)sizeof(*pids) || bytes>=(MAX_PIDS+1)*(int)sizeof(*pids))return -1;
++    int count=bytes/(int)sizeof(*pids);qsort(pids,count,sizeof(*pids),order_pid);
++    for(int i=0;i<count;i++)if(pids[i]<=0 || (i && pids[i]==pids[i-1]))return -1;
++    return count;
++}
++static const struct in_sockinfo *match(const struct socket_info *s,const xiliu_socket_query *q) {
++    const struct in_sockinfo *ip;
++    if(s->soi_family!=(q->ipv6?AF_INET6:AF_INET))return NULL;
++    if(q->udp) {if(s->soi_kind!=SOCKINFO_IN || s->soi_type!=SOCK_DGRAM || s->soi_protocol!=IPPROTO_UDP)return NULL;ip=&s->soi_proto.pri_in;}
++    else {if(s->soi_kind!=SOCKINFO_TCP || s->soi_type!=SOCK_STREAM || s->soi_protocol!=IPPROTO_TCP || s->soi_proto.pri_tcp.tcpsi_state!=TSI_S_ESTABLISHED)return NULL;ip=&s->soi_proto.pri_tcp.tcpsi_ini;}
++    if(ip->insi_vflag!=(q->ipv6?INI_IPV6:INI_IPV4) || ntohs((uint16_t)ip->insi_lport)!=q->local_port)return NULL;
++    const void *local=q->ipv6?(const void *)&ip->insi_laddr.ina_6:(const void *)&ip->insi_laddr.ina_46.i46a_addr4;
++    const void *remote=q->ipv6?(const void *)&ip->insi_faddr.ina_6:(const void *)&ip->insi_faddr.ina_46.i46a_addr4;
++    size_t size=q->ipv6?16:4;unsigned char zero[16]={0};
++    // Only unconnected UDP can match an unspecified address / unknown remote.
++    int unconnected=q->udp && ip->insi_fport==0 && !memcmp(remote,zero,size);
++    if(memcmp(local,q->local,size) && !(unconnected && !memcmp(local,zero,size)))return NULL;
++    if(q->destination && (ntohs((uint16_t)ip->insi_fport)!=q->remote_port || memcmp(remote,q->remote,size)) && !unconnected)return NULL;
++    return ip;
++}
++static int token(task_name_t task,pid_t pid,uid_t uid,audit_token_t *value) {
++    mach_msg_type_number_t n=TASK_AUDIT_TOKEN_COUNT;
++    return task_info(task,TASK_AUDIT_TOKEN,(task_info_t)value,&n)==KERN_SUCCESS && n==TASK_AUDIT_TOKEN_COUNT && audit_token_to_pid(*value)==pid && audit_token_to_euid(*value)==uid;
++}
++int xiliu_socket_owner(const xiliu_socket_query *query,char path[4096],uint32_t *uid) {
++    // Unprivileged UI-origin traffic only. Root / cross-user coverage needs a separate policy.
++    uid_t current=geteuid();if(!current || getuid()!=current || !query || !path || !uid || !query->local_port)return 0;
++    uint64_t start=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);if(!start)return 0;uint64_t deadline=start+SCAN_NS;
++    pid_t *pids=calloc(MAX_PIDS+1,sizeof(*pids)),*after=calloc(MAX_PIDS+1,sizeof(*after));
++    struct proc_fdinfo *fds=calloc(MAX_FDS+1,sizeof(*fds));
++    task_name_t task=MACH_PORT_NULL;int result=0;pid_t found=0;int found_fd=-1;uint64_t found_socket=0,found_generation=0;unsigned total=0;
++    audit_token_t first={{0}},last={{0}};
++    if(!pids || !after || !fds)goto done;
++    int count=inventory(pids,current);if(count<0 || expired(deadline))goto done;
++    for(int p=0;p<count;p++) {
++        if(expired(deadline))goto done;
++        struct proc_bsdinfo bsd={0};
++        if(proc_pidinfo(pids[p],PROC_PIDTBSDINFO,1,&bsd,sizeof(bsd))!=sizeof(bsd) || bsd.pbi_pid!=(uint32_t)pids[p] || bsd.pbi_uid!=current)goto done;
++        // listpids includes zombies, which have no live descriptor table.
++        if(bsd.pbi_status==SZOMB)continue;
++        errno=0;int bytes=proc_pidinfo(pids[p],PROC_PIDLISTFDS,0,fds,(MAX_FDS+1)*sizeof(*fds));
++        if(bytes<0 || (!bytes && errno) || bytes%(int)sizeof(*fds) || bytes>=(MAX_FDS+1)*(int)sizeof(*fds))goto done;
++        total+=(unsigned)(bytes/sizeof(*fds));if(total>MAX_TOTAL_FDS)goto done;
++        for(int f=0;f<bytes/(int)sizeof(*fds);f++) {
++            if(expired(deadline))goto done;
++            if(fds[f].proc_fdtype!=PROX_FDTYPE_SOCKET)continue;
++            struct socket_fdinfo info={0};errno=0;
++            if(proc_pidfdinfo(pids[p],fds[f].proc_fd,PROC_PIDFDSOCKETINFO,&info,sizeof(info))!=sizeof(info))goto done;
++            const struct in_sockinfo *ip=match(&info.psi,query);if(!ip)continue;
++            if(!info.psi.soi_so || !ip->insi_gencnt)goto done;
++            // Duplicate descriptors of one socket in one process are equivalent;
++            // multiple sockets or inherited/shared owners are ambiguous.
++            if(found) {if(found!=pids[p] || found_socket!=info.psi.soi_so || found_generation!=ip->insi_gencnt)goto done;continue;}
++            found=pids[p];found_fd=fds[f].proc_fd;found_socket=info.psi.soi_so;found_generation=ip->insi_gencnt;
++            if(task_name_for_pid(mach_task_self(),found,&task)!=KERN_SUCCESS || !token(task,found,current,&first))goto done;
++            // Bind the candidate to its execution identity immediately after discovery.
++            struct socket_fdinfo check={0};
++            if(proc_pidfdinfo(found,found_fd,PROC_PIDFDSOCKETINFO,&check,sizeof(check))!=sizeof(check))goto done;
++            const struct in_sockinfo *again=match(&check.psi,query);
++            if(!again || check.psi.soi_so!=found_socket || again->insi_gencnt!=found_generation)goto done;
++        }
++    }
++    if(!found || expired(deadline))goto done;
++    int n=inventory(after,current);if(n!=count || memcmp(pids,after,count*sizeof(*pids)) || expired(deadline))goto done;
++    struct socket_fdinfo check={0};
++    if(proc_pidfdinfo(found,found_fd,PROC_PIDFDSOCKETINFO,&check,sizeof(check))!=sizeof(check))goto done;
++    const struct in_sockinfo *again=match(&check.psi,query);
++    if(!again || check.psi.soi_so!=found_socket || again->insi_gencnt!=found_generation)goto done;
++    int length=proc_pidpath_audittoken(&first,path,4096);
++    if(length<=0 || length>=4096 || path[0]!='/' || !token(task,found,current,&last) || memcmp(&first,&last,sizeof(first)) || expired(deadline))goto done;
++    *uid=current;result=1;
++ done:
++    if(task!=MACH_PORT_NULL)mach_port_deallocate(mach_task_self(),task);
++    free(fds);free(pids);free(after);return result;
++}
+--- /dev/null
++++ b/common/process/socket_owner.h
+@@ -0,0 +1,7 @@
++#ifndef XILIU_SOCKET_OWNER_H
++#define XILIU_SOCKET_OWNER_H
++#include <stdint.h>
++typedef struct { int udp, ipv6, destination; uint16_t local_port, remote_port; unsigned char local[16], remote[16]; } xiliu_socket_query;
++// Same-effective-user, non-root observation only. No credential/authentication use.
++int xiliu_socket_owner(const xiliu_socket_query *query, char path[4096], uint32_t *uid);
++#endif

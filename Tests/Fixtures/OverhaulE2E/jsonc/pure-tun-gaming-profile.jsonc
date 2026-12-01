@@ -1,0 +1,133 @@
+// Pure-TUN gaming profile compatible with sing-box 1.14.2 check
+{
+  "log": {
+    "level": "info",
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "tag": "dns-local",
+        "type": "local"
+      },
+      {
+        "tag": "dns-remote",
+        "type": "udp",
+        "server": "1.1.1.1"
+      },
+      {
+        "tag": "dns-fakeip",
+        "type": "fakeip",
+        "inet4_range": "198.18.0.0/15"
+      }
+    ],
+    "rules": [
+      {
+        "domain_suffix": [
+          "stun.cloudflare.com",
+          "steampowered.com",
+          "battlenet.com.cn"
+        ],
+        "server": "dns-local"
+      },
+      {
+        "query_type": [
+          "A",
+          "AAAA"
+        ],
+        "server": "dns-fakeip"
+      }
+    ],
+    "final": "dns-remote"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "interface_name": "utun20",
+      "address": [
+        "172.19.0.1/30"
+      ],
+      "mtu": 1500,
+      "auto_route": true,
+      "strict_route": true,
+      "stack": "system",
+      "route_exclude_address": [
+        "192.168.0.0/16",
+        "10.0.0.0/8"
+      ]
+    },
+    {
+      "type": "mixed",
+      "tag": "mixed-in",
+      "listen": "127.0.0.1",
+      "listen_port": 7890
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "direct"
+    },
+    {
+      "type": "selector",
+      "tag": "Proxy",
+      "outbounds": [
+        "hy2-gaming",
+        "direct"
+      ],
+      "default": "hy2-gaming"
+    },
+    {
+      "type": "hysteria2",
+      "tag": "hy2-gaming",
+      "server": "kr-seoul-01.example.net",
+      "server_ports": [
+        "20000:20099"
+      ],
+      "hop_interval": "30s",
+      "up_mbps": 50,
+      "down_mbps": 200,
+      "password": "fixture-hy2-password",
+      "tls": {
+        "enabled": true,
+        "server_name": "kr-seoul-01.example.net",
+        "alpn": [
+          "h3"
+        ]
+      }
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      },
+      {
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          {
+            "network": "udp"
+          },
+          {
+            "port_range": [
+              "27000:27100"
+            ]
+          }
+        ],
+        "outbound": "hy2-gaming"
+      },
+      {
+        "ip_is_private": true,
+        "outbound": "direct"
+      }
+    ],
+    "final": "Proxy",
+    "default_domain_resolver": "dns-local"
+  }
+}

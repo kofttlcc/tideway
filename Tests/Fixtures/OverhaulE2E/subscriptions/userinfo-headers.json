@@ -1,0 +1,68 @@
+[
+  {
+    "name": "normal_usage",
+    "header": "upload=1073741824; download=21474836480; total=107374182400; expire=1798761600",
+    "expected": {
+      "upload": 1073741824,
+      "download": 21474836480,
+      "total": 107374182400,
+      "expire": 1798761600,
+      "valid": true
+    }
+  },
+  {
+    "name": "zero_total_unlimited",
+    "header": "upload=536870912; download=1073741824; total=0; expire=0",
+    "expected": {
+      "upload": 536870912,
+      "download": 1073741824,
+      "total": 0,
+      "expire": 0,
+      "valid": true
+    }
+  },
+  {
+    "name": "expired_past_timestamp",
+    "header": "upload=9000000000; download=10000000000; total=20000000000; expire=1577836800",
+    "expected": {
+      "upload": 9000000000,
+      "download": 10000000000,
+      "total": 20000000000,
+      "expire": 1577836800,
+      "valid": true
+    }
+  },
+  {
+    "name": "missing_expire_and_upload",
+    "header": "download=4294967296; total=53687091200",
+    "expected": {
+      "upload": 0,
+      "download": 4294967296,
+      "total": 53687091200,
+      "expire": null,
+      "valid": true
+    }
+  },
+  {
+    "name": "large_terabyte_values",
+    "header": "upload=1099511627776; download=4398046511104; total=10995116277760; expire=1893456000",
+    "expected": {
+      "upload": 1099511627776,
+      "download": 4398046511104,
+      "total": 10995116277760,
+      "expire": 1893456000,
+      "valid": true
+    }
+  },
+  {
+    "name": "case_insensitive_whitespace",
+    "header": "  Expire=1830297600 ;  Total=214748364800 ; Upload=1048576 ; Download=2097152 ",
+    "expected": {
+      "upload": 1048576,
+      "download": 2097152,
+      "total": 214748364800,
+      "expire": 1830297600,
+      "valid": true
+    }
+  }
+]

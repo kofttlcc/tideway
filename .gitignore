@@ -1,0 +1,42 @@
+# Build outputs & local caches
+.build/
+.swiftpm/
+.DS_Store
+.backups/
+_cold_archive_20261114/
+__pycache__/
+*.pyc
+*.pyo
+
+# Installers & archives
+*.pkg
+*.dmg
+*.tar.gz
+*.tgz
+*.zip
+
+# Large offline vendor caches & prebuilt binaries (preserved locally on macOS)
+Vendor/go-modules/
+Vendor/candidates/
+Vendor/references/
+Vendor/sing-box-*/
+Vendor/xiliu-core-*/
+Vendor/tideway-core-*/
+
+# Evidence logs & generated large catalogs
+docs/evidence/
+Resources/Catalog/native-catalog.json
+Resources/Catalog/native-catalog.json.zlib
+Sources/XiliuNativeUI/Resources/Catalog/native-catalog.json
+Sources/XiliuNativeUI/Resources/Catalog/native-catalog.json.zlib
+Sources/TidewayNativeUI/Resources/Catalog/native-catalog.json
+Sources/TidewayNativeUI/Resources/Catalog/native-catalog.json.zlib
+
+# Personal signing identity & local secrets
+Packaging/AppleDevelopment/Team.xcconfig
+*.p12
+*.cer
+*.mobileprovision
+*.provisionprofile
+.env
+.env.*

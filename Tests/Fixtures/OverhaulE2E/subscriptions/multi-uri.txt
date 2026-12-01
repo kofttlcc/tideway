@@ -1,0 +1,13 @@
+vless://11111111-2222-4333-8444-555555555555@hk-edge-01.example.net:443?encryption=none&security=tls&sni=hk-edge-01.example.net&type=ws&host=hk-edge-01.example.net&path=%2Fws#HK%20Edge%2001
+vmess://eyJ2IjoiMiIsInBzIjoiU0cgVHJhbnNpdCAwMSIsImFkZCI6InNnLTAxLmV4YW1wbGUubmV0IiwicG9ydCI6IjQ0MyIsImlkIjoiMjIyMjIyMjItMzMzMy00NDQ0LTg1NTUtNjY2NjY2NjY2NjY2IiwiYWlkIjoiMCIsInNjeSI6ImF1dG8iLCJuZXQiOiJ3cyIsInR5cGUiOiJub25lIiwiaG9zdCI6InNnLTAxLmV4YW1wbGUubmV0IiwicGF0aCI6Ii92bWVzcyIsInRscyI6InRscyIsInNuaSI6InNnLTAxLmV4YW1wbGUubmV0IiwiYWxwbiI6ImgyLGh0dHAvMS4xIn0=
+trojan://secret-trojan-pass@jp-tokyo-01.example.net:443?security=tls&sni=jp-tokyo-01.example.net&alpn=h2,http/1.1#JP%20Tokyo%2001
+ss://YWVzLTI1Ni1nY206c2VjcmV0LXNzLXBhc3M=@us-west-01.example.net:8388#US%20West%2001
+hy2://secret-hy2-pass@kr-seoul-01.example.net:443?sni=kr-seoul-01.example.net&mport=20000-20099&alpn=h3#KR%20Seoul%20Hy2
+hysteria2://secret-hy2-pass2@tw-taipei-01.example.net:8443?sni=tw-taipei-01.example.net&obfs=salamander&obfs-password=obfs-pass#TW%20Taipei%20Hysteria2
+tuic://33333333-4444-4555-8666-777777777777:secret-tuic-pass@uk-london-01.example.net:443?congestion_control=bbr&alpn=h3&sni=uk-london-01.example.net&udp_relay_mode=native#UK%20London%20TUIC
+anytls://secret-anytls-pass@de-frankfurt-01.example.net:443?sni=de-frankfurt-01.example.net#DE%20Frankfurt%20AnyTLS
+wireguard://cHJpdmF0ZS1rZXktZm9yLWZpeHR1cmUtMDAwMDAwMDAwMDE%3D@wg-01.example.net:51820?publickey=cHVibGljLWtleS1mb3ItZml4dHVyZS0wMDAwMDAwMDAwMQ%3D%3D&address=10.66.66.2%2F32&mtu=1420#JP%20WireGuard%2001
+socks://c29ja3N1c2VyOnNvY2tzcGFzcw==@socks-01.example.net:1080#Local%20Socks%20Relay
+trojan://info@info.example.net:443#%E5%89%A9%E4%BD%99%E6%B5%81%E9%87%8F%EF%BC%9A100GB
+trojan://info@info.example.net:443#%E8%B7%9D%E7%A6%BB%E4%B8%8B%E6%AC%A1%E9%87%8D%E7%BD%AE%E8%BF%98%E6%9C%8910%E5%A4%A9
+vless://11111111-2222-4333-8444-555555555555@info.example.net:443#%E5%AE%98%E7%BD%91%E5%9C%B0%E5%9D%80%EF%BC%9Aexample.net

@@ -1,0 +1,16 @@
+// Invalid schema fixture: syntactically valid JSONC, fails schema validation and sing-box check
+{
+  /* Invalid log level and unknown outbound type */
+  "log": {
+    "level": "not-a-valid-log-level"
+  },
+  "outbounds": [
+    {
+      "type": "nonexistent-protocol",
+      "tag": "broken-node"
+    }
+  ],
+  "route": {
+    "final": "missing-outbound-tag"
+  }
+}

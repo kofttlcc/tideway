@@ -1,0 +1,6 @@
+{
+  "alwaysOnProxy": true,
+  "autoStartAtLoginAndEnableTUN": true,
+  "watchdogEnabled": true,
+  "watchdogIntervalSeconds": 8
+}

@@ -1,0 +1,21 @@
+{
+  "log": {
+    "level": "info",
+    "timestamp": true
+  },
+  "outbounds": [
+    {
+      "type": "aether",
+      "tag": "Aether-Bad-V1",
+      "server": "127.0.0.1",
+      "server_port": 18443,
+      "password": "aether-passphrase-sixteen-plus-chars",
+      "tls": {
+        "enabled": true
+      }
+    }
+  ],
+  "route": {
+    "final": "Aether-Bad-V1"
+  }
+}

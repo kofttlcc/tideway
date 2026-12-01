@@ -1,0 +1,12 @@
+# Sample classical rule-list format (compatible with standard proxy rule lists)
+; Semicolon comment line
+
+DOMAIN,login.steampowered.com
+DOMAIN-SUFFIX,steampowered.com
+DOMAIN-KEYWORD,epicgames
+DOMAIN-REGEX,^cdn[0-9]+\.gamecdn\.example\.net$
+
+IP-CIDR,198.51.100.0/24,no-resolve
+IP-CIDR6,2001:db8:abcd::/48,no-resolve
+PROCESS-NAME,Steam
+DST-PORT,3478

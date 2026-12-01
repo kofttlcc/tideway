@@ -1,0 +1,54 @@
+{
+  "log": {
+    "level": "info",
+    "timestamp": true
+  },
+  "experimental": {
+    "clash_api": {
+      "default_mode": "Rule"
+    }
+  },
+  "inbounds": [
+    {
+      "type": "mixed",
+      "tag": "mixed-in",
+      "listen": "127.0.0.1",
+      "listen_port": 17890,
+      "set_system_proxy": false
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "DIRECT",
+      "domain_resolver": "system"
+    },
+    {
+      "type": "aether",
+      "tag": "Aether-Single",
+      "server": "127.0.0.1",
+      "server_port": 18443,
+      "password": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE=",
+      "cipher": "auto",
+      "network": ["tcp", "udp"],
+      "heartbeat_interval": "30s",
+      "disable_shaping": false,
+      "domain_resolver": "system"
+    }
+  ],
+  "dns": {
+    "servers": [
+      {
+        "type": "local",
+        "tag": "system"
+      }
+    ],
+    "final": "system",
+    "strategy": "prefer_ipv4"
+  },
+  "route": {
+    "auto_detect_interface": true,
+    "default_domain_resolver": "system",
+    "final": "Aether-Single"
+  }
+}

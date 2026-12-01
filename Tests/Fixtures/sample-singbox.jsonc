@@ -1,0 +1,38 @@
+// 頂層 JSONC 註解：保留格式、縮排與自訂擴充欄位
+{
+  /* 區塊註解：日誌設定 */
+  "log": {
+    "level": "info", // 行尾註解：預設日誌層級
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "tag": "dns-direct",
+        "type": "local"
+      }
+    ]
+  },
+  "inbounds": [
+    {
+      "type": "mixed",
+      "tag": "mixed-in",
+      "listen": "127.0.0.1",
+      "listen_port": 7890
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "final": "direct"
+  },
+  // 未知欄位應在編修後完整保留
+  "x-custom-preserve": {
+    "owner": "fixture",
+    "flags": ["alpha", "beta"]
+  }
+}

@@ -1,0 +1,7 @@
+# Only comments and whitespace - zero effective rules
+
+
+   # Another indented comment
+   ; Semicolon comment only
+
+    

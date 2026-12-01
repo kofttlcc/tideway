@@ -1,0 +1,53 @@
+{
+  "contract": "63f5d0a2143a038005a4475e0eba337cad274d6d72eada6b622f7c3bf183a981",
+  "modules": [
+    {
+      "bytes": 584,
+      "kind": "file",
+      "path": "scripts/catalog/runtime_v2/format_contract.py",
+      "sha256": "33ab85f5ced0d7b0369832dbc272d0b54557ba87718795df5e4b9b234bcf6eb5"
+    },
+    {
+      "bytes": 2638,
+      "kind": "file",
+      "path": "scripts/catalog/runtime_v2/exact.py",
+      "sha256": "071266e1eb12616ba6277babe620ed792dd138381309506be29eaa133b63512a"
+    },
+    {
+      "bytes": 20045,
+      "kind": "file",
+      "path": "scripts/catalog/runtime_v2/reader.py",
+      "sha256": "2063de9722f497824a8d2d30e55ae97b5711d74c4ad46b5a466e911d1718a9a4"
+    },
+    {
+      "bytes": 2712,
+      "kind": "file",
+      "path": "scripts/catalog/runtime_v2/pins_v2.py",
+      "sha256": "800ddddd3cefafc77ba36b13d013ec0d9edd8931057119387e8c6b37d4e609e8"
+    },
+    {
+      "bytes": 1936,
+      "kind": "file",
+      "path": "scripts/catalog/runtime_v2/contract_v2.py",
+      "sha256": "566e444b736a1ae7876ad8416fe6e75fc75269f36ddef182abc172d361eea193"
+    },
+    {
+      "bytes": 1530,
+      "kind": "file",
+      "path": "scripts/catalog/runtime_v2/wire_v2.py",
+      "sha256": "08d0de2d9d0aa6b29cfac8f3ec76a8ef19a17fb604843de261e9a8a8a75c839b"
+    },
+    {
+      "bytes": 6753,
+      "kind": "file",
+      "path": "scripts/catalog/runtime_v2/projection_v2.py",
+      "sha256": "7f8c24fa5172dbc873af2f9d1f6343326a07d76ca2df4eff7c93d61a8e032172"
+    },
+    {
+      "bytes": 10357,
+      "kind": "file",
+      "path": "scripts/catalog/runtime_v2/reader_v2.py",
+      "sha256": "8577074ca47e5052cae2a3b9b1f64c1891469525b7a42e7c0851754ddf757fa0"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+# Sample domain list ruleset for gaming & CDN routing
+# Lines starting with '.' or '*.' match domain_suffix; bare domains match domain
+
+.steampowered.com
+*.steamcommunity.com
+api.example.com
+
+# Gaming login & anti-cheat endpoints
+.battlenet.com.cn
+store.epicgames.com
+.riotgames.com

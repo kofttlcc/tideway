@@ -1,0 +1,5 @@
+<!DOCTYPE html>
+<html><head><title>502 Bad Gateway</title></head><body>Subscription upstream error</body></html>
+ftp://unsupported-protocol.example.net:21/file
+not-a-valid-node-uri
+vless://missing-host-and-port

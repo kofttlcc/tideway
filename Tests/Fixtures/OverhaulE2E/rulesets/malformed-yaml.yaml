@@ -1,0 +1,6 @@
+payload:
+  - DOMAIN-SUFFIX,broken-yaml.example.com
+    - INVALID-INDENTATION
+  - [unclosed_bracket_item
+	- TAB_INDENTED_LINE
+not_a_list: { key: "unclosed

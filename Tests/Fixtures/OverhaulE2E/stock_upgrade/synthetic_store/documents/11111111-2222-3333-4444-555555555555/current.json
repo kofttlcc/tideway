@@ -1,0 +1,18 @@
+{
+  "commit": {
+    "assetBaseDigest": "5ed0eed1a4c49bdb4430ed549c0c3a0c47c4abe7283b38626ce634f2542cc11d",
+    "commonBaseID": "11111111-2222-3333-4444-555555555555",
+    "documentID": "11111111-2222-3333-4444-555555555555",
+    "format": 1,
+    "metadataDigest": "70a5c4cd268bb153097aa1bce320a3fc8d7fc4144cf895fb290603751c191857",
+    "operationID": "22222222-3333-4444-5555-666666666666",
+    "parentCommitDigest": "a3220695e5b6e66590962f7396457909c4662693592d62cdd5ea13020c7788dd",
+    "parentRevisionID": "11111111-2222-3333-4444-555555555555",
+    "revision": 12,
+    "revisionID": "22222222-3333-4444-5555-666666666666",
+    "sourceDigest": "357a8f0066142125387ec9b97c4822f43ff631bc6c780de3ae09c0adf1577fd3",
+    "sourceRevisionID": "11111111-2222-3333-4444-555555555555"
+  },
+  "commitDigest": "3ba0a2a9b0ff375e2ae4789a280ddaf1584bfeba047d05c0a9e8abd1edc825c1",
+  "format": 1
+}

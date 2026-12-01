@@ -1,0 +1,29 @@
+{
+  "version": 3,
+  "rules": [
+    {
+      "domain": [
+        "api.example.com",
+        "login.steampowered.com"
+      ],
+      "domain_suffix": [
+        "steampowered.com",
+        "riotgames.com"
+      ],
+      "domain_keyword": [
+        "epicgames"
+      ],
+      "ip_cidr": [
+        "198.51.100.0/24",
+        "2001:db8:abcd::/48"
+      ],
+      "process_name": [
+        "Steam"
+      ],
+      "port": [
+        3478,
+        27015
+      ]
+    }
+  ]
+}

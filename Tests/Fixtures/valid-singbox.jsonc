@@ -1,0 +1,33 @@
+// 頂層 JSONC 註解：完全符合 sing-box.schema.json 的最小有效配置
+{
+  /* 區塊註解：日誌設定 */
+  "log": {
+    "level": "info", // 行尾註解：預設日誌層級
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "tag": "dns-direct",
+        "type": "local"
+      }
+    ]
+  },
+  "inbounds": [
+    {
+      "type": "mixed",
+      "tag": "mixed-in",
+      "listen": "127.0.0.1",
+      "listen_port": 7890
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "final": "direct"
+  }
+}

@@ -1,0 +1,170 @@
+// Tideway JSONC lossless CST fixture with comments, unknown fields, and advanced options
+{
+  /* Top-level unknown metadata preserved across GUI edits */
+  "x-tideway-note": {
+    "profileOrigin": "overhaul-e2e-fixture",
+    "preserveComments": true
+  },
+  "log": {
+    "level": "info", // Inline log level comment
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "tag": "dns-local",
+        "type": "local"
+      },
+      {
+        "tag": "dns-remote",
+        "type": "udp",
+        "server": "1.1.1.1"
+      },
+      {
+        "tag": "dns-fakeip",
+        "type": "fakeip",
+        "inet4_range": "198.18.0.0/15",
+        "inet6_range": "fc00::/18"
+      }
+    ],
+    "rules": [
+      {
+        // Fake-IP game & local exclusion whitelist
+        "domain_suffix": [
+          "stun.cloudflare.com",
+          "steampowered.com",
+          "battlenet.com.cn"
+        ],
+        "server": "dns-local"
+      },
+      {
+        "query_type": [
+          "A",
+          "AAAA"
+        ],
+        "server": "dns-fakeip"
+      }
+    ],
+    "final": "dns-remote"
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "interface_name": "utun20",
+      "address": [
+        "172.19.0.1/30"
+      ],
+      "mtu": 1500,
+      "auto_route": true,
+      "strict_route": true,
+      "stack": "system",
+      "route_exclude_address": [
+        "192.168.0.0/16",
+        "10.0.0.0/8"
+      ]
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "direct"
+    },
+    {
+      "type": "selector",
+      "tag": "Proxy",
+      "outbounds": [
+        "hy2-gaming",
+        "vless-mux",
+        "ss-uot",
+        "direct"
+      ],
+      "default": "hy2-gaming"
+    },
+    {
+      /* Hysteria 2 with port hopping and custom note */
+      "type": "hysteria2",
+      "tag": "hy2-gaming",
+      "server": "kr-seoul-01.example.net",
+      "server_ports": [
+        "20000:20099"
+      ],
+      "hop_interval": "30s",
+      "up_mbps": 50,
+      "down_mbps": 200,
+      "password": "fixture-hy2-password",
+      "tls": {
+        "enabled": true,
+        "server_name": "kr-seoul-01.example.net",
+        "alpn": [
+          "h3"
+        ]
+      },
+      "x-tideway-node-note": "Seoul gaming node"
+    },
+    {
+      "type": "vless",
+      "tag": "vless-mux",
+      "server": "hk-edge-01.example.net",
+      "server_port": 443,
+      "uuid": "11111111-2222-4333-8444-555555555555",
+      "detour": "ss-uot",
+      "tls": {
+        "enabled": true,
+        "server_name": "hk-edge-01.example.net"
+      },
+      "multiplex": {
+        "enabled": true,
+        "protocol": "h2mux",
+        "max_connections": 4,
+        "min_streams": 4,
+        "padding": true
+      }
+    },
+    {
+      "type": "shadowsocks",
+      "tag": "ss-uot",
+      "server": "us-west-01.example.net",
+      "server_port": 8388,
+      "method": "aes-256-gcm",
+      "password": "fixture-ss-password",
+      "udp_over_tcp": {
+        "enabled": true,
+        "version": 2
+      }
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      },
+      {
+        // Logical AND rule for Steam UDP game ports
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          {
+            "network": "udp"
+          },
+          {
+            "port_range": [
+              "27000:27100"
+            ]
+          }
+        ],
+        "outbound": "hy2-gaming"
+      },
+      {
+        "ip_is_private": true,
+        "outbound": "direct"
+      }
+    ],
+    "final": "Proxy",
+    "default_domain_resolver": "dns-local"
+  }
+}
