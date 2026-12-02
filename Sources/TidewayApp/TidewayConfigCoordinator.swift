@@ -3360,7 +3360,7 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
                 guard nextIndex < items.count else { return }
                 let item = items[nextIndex]
                 nextIndex += 1
-                group.addTask { @MainActor [weak self] in
+                group.addTask { [weak self] in
                     guard let self else {
                         return BatchFetchOutcome(subscriptionID: item.id, result: .failure("工作區已釋放"))
                     }
