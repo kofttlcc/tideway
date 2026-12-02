@@ -1050,13 +1050,13 @@ def check_tun_qos_and_lifecycle_contracts(rep: VerifierReport, milestone: str) -
         ROOT / "Sources/NativeRuntimeAgent",
     ]
     daemon_transport_files = [
-        ROOT / "Sources/TidewayNativeTransport/NativeTUNService.swift",
-        ROOT / "Sources/TidewayNativeTransport/NativeTUNLink.swift",
+        ROOT / "Sources/TidewayTUNCore/NativeTUNService.swift",
+        ROOT / "Sources/TidewayTUNCore/NativeTUNLink.swift",
         ROOT / "Sources/TidewayTUNCore/CoreLifecycleCoordinator.swift",
-        ROOT / "Sources/TidewayNativeTransport/NativeTUNAdmission.swift",
-        ROOT / "Sources/TidewayNativeTransport/NativeTUNPlan.swift",
-        ROOT / "Sources/TidewayNativeTransport/NativeLocalServiceAdmin.swift",
-        ROOT / "Sources/TidewayNativeTransport/NativeLocalInstallation.swift",
+        ROOT / "Sources/TidewayTUNCore/NativeTUNAdmission.swift",
+        ROOT / "Sources/TidewayTUNCore/NativeTUNPlan.swift",
+        ROOT / "Sources/TidewayTUNCore/NativeLocalServiceAdmin.swift",
+        ROOT / "Sources/TidewayTUNCore/NativeLocalInstallation.swift",
     ]
     boundary_violations: list[str] = []
     scanned_boundary_files: list[str] = []
