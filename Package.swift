@@ -85,7 +85,7 @@ let package = Package(
             linkerSettings: [.linkedFramework("JavaScriptCore")] + releaseExecutableLinkerSettings
         ),
         .target(name: "XiliuTestSupport", path: "Tests/XiliuTestSupport"),
-        .testTarget(name: "XiliuNativeDocumentTests", dependencies: ["XiliuNativeDocument"]),
+        .testTarget(name: "XiliuNativeDocumentTests", dependencies: ["XiliuNativeDocument", "XiliuTestSupport"]),
         .testTarget(name: "XiliuNativeValidationTests", dependencies: ["XiliuNativeValidation", "XiliuNativeDocument"]),
         .testTarget(name: "XiliuCoreTests", dependencies: ["XiliuCore", "TidewayDaemonCore", "XiliuTestSupport"]),
         .testTarget(name: "XiliuNativeUITests", dependencies: ["XiliuNativeUI", "XiliuNativeDocument", "XiliuNativeValidation", "XiliuTestSupport"]),

@@ -109,7 +109,7 @@ struct V20AppAndCatalogTests {
             id: manifest.distribution ?? "sing-box-1.14.2+xiliu.local.1",
             title: "sing-box \(manifest.coreVersion)",
             origin: "test-pinned",
-            corePath: "Resources/native-sing-box",
+            corePath: "Helpers/NativeCoreWorker",
             manifest: manifest
         )
 

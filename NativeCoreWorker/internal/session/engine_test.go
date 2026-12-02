@@ -262,3 +262,37 @@ func TestEngineFallbackGroupStartPinAndUnpin(t *testing.T) {
 		t.Fatalf("Select unpin failed: sel=%q err=%v", sel, err)
 	}
 }
+
+func TestEngineSingleParseReloadPreservesOptionsAndStats(t *testing.T) {
+	eng := NewHeadless()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	cfgA := loopbackConfig("direct-a")
+	cfgB := loopbackConfig("direct-b")
+
+	if err := eng.Start(ctx, cfgA, t.TempDir(), nil); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	defer func() {
+		_, _ = eng.Stop(ctx)
+	}()
+
+	// Invalid config must be rejected before stopping the active instance.
+	if err := eng.Reload(ctx, []byte(`{"inbounds":[{"type":"invalid-proto"}]}`), t.TempDir(), nil); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for invalid Reload, got: %v", err)
+	}
+	st := eng.Status()
+	if st.State != StateRunning || st.BoxCreations != 1 || st.SourceDigest != Digest(cfgA) {
+		t.Fatalf("invalid Reload mutated active instance: %+v", st)
+	}
+
+	// Valid single-parse Reload must swap cleanly and update SourceDigest.
+	if err := eng.Reload(ctx, cfgB, t.TempDir(), nil); err != nil {
+		t.Fatalf("single-parse Reload failed: %v", err)
+	}
+	st = eng.Status()
+	if st.State != StateRunning || st.BoxCreations != 2 || st.BoxCloses != 1 || st.SourceDigest != Digest(cfgB) {
+		t.Fatalf("unexpected post-Reload status: %+v", st)
+	}
+}

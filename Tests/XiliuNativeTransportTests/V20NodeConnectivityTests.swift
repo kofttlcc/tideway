@@ -46,11 +46,7 @@ private enum ConnectivityTestFixtures {
             repoRoot.appendingPathComponent("Vendor/xiliu-core-1.14.2/NativeCoreWorker"),
             to: bundledWorker
         )
-        let bundledCore = resources.appendingPathComponent("native-sing-box")
-        try copyExecutable(
-            repoRoot.appendingPathComponent("Vendor/xiliu-core-1.14.2/sing-box"),
-            to: bundledCore
-        )
+        let bundledCore = bundledWorker
 
         let workerSHA = try NativeFiles.digest(bundledWorker)
         let corePin = try NativeCodePin.inspect(bundledCore)

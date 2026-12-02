@@ -8,7 +8,7 @@
 | **下游依賴 (Downstream)** | `WP-14`（全面更名 Tideway 與 `--post-rebrand` 靜態門檻啟用） |
 | **執行分支 (Branch)** | `feat/tideway-v21-upgrade` |
 | **標準提交訊息 (Commit Message)** | `test(v21): add remote static verifier and Go/Swift regression test suites for v21 optimizations` |
-| **目前狀態 (Status)** | `PENDING` |
+| **目前狀態 (Status)** | `DONE_REMOTE` |
 
 ---
 

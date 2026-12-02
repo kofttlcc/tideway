@@ -1449,8 +1449,7 @@ struct AppReloadAndLogbookTests {
 
         let bundledWorker = helpers.appendingPathComponent("NativeCoreWorker")
         try copyExecutable(repoRootURL.appendingPathComponent("Vendor/xiliu-core-1.14.2/NativeCoreWorker"), to: bundledWorker)
-        let bundledCore = resources.appendingPathComponent("native-sing-box")
-        try copyExecutable(repoRootURL.appendingPathComponent("Vendor/xiliu-core-1.14.2/sing-box"), to: bundledCore)
+        let bundledCore = bundledWorker
 
         let scriptWorkerBuilt = try builtScriptWorkerURL()
         let (_, scriptBinary) = try APFSCoWTestSupport.stageSignedScriptWorkerApp(

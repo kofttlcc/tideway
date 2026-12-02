@@ -92,3 +92,48 @@ func TestBuildMetadataAndContractIdentityValidation(t *testing.T) {
 		t.Fatalf("expected short Session token failure")
 	}
 }
+
+func TestTUNOwnerSingleTransferAndZeroLeakOnAbort(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	defer r.Close()
+
+	dupFD, err := unix.Dup(int(w.Fd()))
+	_ = w.Close()
+	if err != nil {
+		t.Fatalf("unix.Dup: %v", err)
+	}
+
+	owned := &OwnedTUNFD{fd: dupFD}
+	var observedFD int
+	if err := owned.WithDescriptor(func(fd int) error {
+		observedFD = fd
+		return nil
+	}); err != nil {
+		t.Fatalf("WithDescriptor failed: %v", err)
+	}
+	if observedFD != dupFD {
+		t.Fatalf("WithDescriptor observed fd=%d, want %d", observedFD, dupFD)
+	}
+
+	// First close releases descriptor; second close must be idempotent.
+	if err := owned.CloseDescriptor(); err != nil {
+		t.Fatalf("first CloseDescriptor failed: %v", err)
+	}
+	if err := owned.CloseDescriptor(); err != nil {
+		t.Fatalf("second CloseDescriptor failed: %v", err)
+	}
+
+	// Verify zero FD leak after close.
+	if _, err := unix.FcntlInt(uintptr(dupFD), unix.F_GETFD, 0); err == nil {
+		_ = unix.Close(dupFD)
+		t.Fatalf("descriptor %d remained open after CloseDescriptor", dupFD)
+	}
+
+	// Subsequent WithDescriptor must report closed state.
+	if err := owned.WithDescriptor(func(int) error { return nil }); err == nil {
+		t.Fatalf("expected error from WithDescriptor after CloseDescriptor")
+	}
+}

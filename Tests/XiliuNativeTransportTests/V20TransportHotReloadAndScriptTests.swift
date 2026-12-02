@@ -948,11 +948,7 @@ struct V20TransportHotReloadAndScriptTests {
             V20TransportFixtures.repoRoot.appendingPathComponent("Vendor/xiliu-core-1.14.2/NativeCoreWorker"),
             to: bundledWorker
         )
-        let bundledCore = resources.appendingPathComponent("native-sing-box")
-        try V20TransportFixtures.copyExecutable(
-            V20TransportFixtures.repoRoot.appendingPathComponent("Vendor/xiliu-core-1.14.2/sing-box"),
-            to: bundledCore
-        )
+        let bundledCore = bundledWorker
         let scriptWorkerPin = try V20TransportFixtures.prepareSandboxedWorkerPin(in: resources)
 
         let workerSHA = try NativeFiles.digest(bundledWorker)
@@ -1686,11 +1682,7 @@ struct V20TransportHotReloadAndScriptTests {
             V20TransportFixtures.repoRoot.appendingPathComponent("Vendor/xiliu-core-1.14.2/NativeCoreWorker"),
             to: bundledWorker
         )
-        let bundledCore = resources.appendingPathComponent("native-sing-box")
-        try V20TransportFixtures.copyExecutable(
-            V20TransportFixtures.repoRoot.appendingPathComponent("Vendor/xiliu-core-1.14.2/sing-box"),
-            to: bundledCore
-        )
+        let bundledCore = bundledWorker
         let scriptWorkerSHA: String?
         if withScriptWorker {
             scriptWorkerSHA = try V20TransportFixtures.prepareSandboxedWorkerPin(in: resources).sha256

@@ -694,3 +694,51 @@ func TestEngineUnmappedFakeIPSNIRescueAndFailClosed(t *testing.T) {
 	default:
 	}
 }
+
+func TestFakeIPStorageDebounceCoalescingAndCleanFlush(t *testing.T) {
+	dir := t.TempDir()
+	storage := newReloadableFakeIPStorage()
+	storage.persistDebounce = 250 * time.Millisecond
+	storage.maxPersistDelay = 2 * time.Second
+
+	if err := storage.AttachWorkingDir(dir); err != nil {
+		t.Fatalf("AttachWorkingDir failed: %v", err)
+	}
+
+	statePath := filepath.Join(dir, fakeIPStateFileName)
+	for i := 0; i < 500; i++ {
+		addr := netip.AddrFrom4([4]byte{198, 18, byte(1 + i/250), byte(1 + i%250)})
+		domain := fmt.Sprintf("host-%03d.v21.test", i)
+		if err := storage.FakeIPStore(addr, domain); err != nil {
+			t.Fatalf("FakeIPStore(%d): %v", i, err)
+		}
+	}
+
+	// Within the 250ms debounce window, writes should coalesce and not yet flush synchronously.
+	if _, err := os.Stat(statePath); err == nil {
+		t.Fatalf("expected debounce window to defer immediate disk write before Flush/Close")
+	}
+
+	// Close must flush cleanly with zero data loss.
+	if err := storage.Close(); err != nil {
+		t.Fatalf("storage.Close failed: %v", err)
+	}
+	if _, err := os.Stat(statePath); err != nil {
+		t.Fatalf("expected persisted fakeip state file after Close, got: %v", err)
+	}
+
+	reloaded := newReloadableFakeIPStorage()
+	if err := reloaded.AttachWorkingDir(dir); err != nil {
+		t.Fatalf("reloaded AttachWorkingDir failed: %v", err)
+	}
+	defer func() { _ = reloaded.Close() }()
+
+	for i := 0; i < 500; i++ {
+		addr := netip.AddrFrom4([4]byte{198, 18, byte(1 + i/250), byte(1 + i%250)})
+		want := fmt.Sprintf("host-%03d.v21.test", i)
+		got, ok := reloaded.FakeIPLoad(addr)
+		if !ok || got != want {
+			t.Fatalf("reloaded FakeIPLoad(%v) = (%q, %v), want (%q, true)", addr, got, ok, want)
+		}
+	}
+}

@@ -1379,3 +1379,54 @@ func TestDarwinHostFindConnectionOwnerErrNotFoundWrapping(t *testing.T) {
 		t.Fatalf("expected EINVAL error NOT to wrap process.ErrNotFound, got %v", err)
 	}
 }
+
+func TestFindProcessDualPathAttributionFallback(t *testing.T) {
+	id := testPlatformIdentity()
+	host := NewDarwinHost(id)
+	defer host.Close()
+
+	if host.OwnerLookupMode() != OwnerLookupStrict {
+		t.Fatalf("expected default OwnerLookupMode == OwnerLookupStrict, got %v", host.OwnerLookupMode())
+	}
+	host.SetOwnerLookupMode(OwnerLookupFastObservation)
+	if host.OwnerLookupMode() != OwnerLookupFastObservation {
+		t.Fatalf("expected OwnerLookupFastObservation after switch, got %v", host.OwnerLookupMode())
+	}
+	host.SetOwnerLookupMode(OwnerLookupStrict)
+	if host.OwnerLookupMode() != OwnerLookupStrict {
+		t.Fatalf("expected OwnerLookupStrict after restore, got %v", host.OwnerLookupMode())
+	}
+
+	// Verify bounded exec-path LRU capacity & lookup hit/eviction.
+	lru := newDarwinExecPathLRU(256)
+	for pid := int32(1); pid <= 300; pid++ {
+		lru.put(pid, uint64(1000+pid), 0, uint32(pid), fmt.Sprintf("/usr/bin/app-%d", pid))
+	}
+	sec, _, ver, path, ok := lru.hint(300)
+	if !ok || sec != 1300 || ver != 300 || path != "/usr/bin/app-300" {
+		t.Fatalf("expected newest PID 300 in exec path LRU, got (%d, %d, %q, %v)", sec, ver, path, ok)
+	}
+	if _, _, _, _, oldOK := lru.hint(1); oldOK {
+		t.Fatalf("expected oldest PID 1 to be evicted from 256-entry LRU")
+	}
+
+	if os.Geteuid() == 0 || os.Getuid() != os.Geteuid() {
+		return
+	}
+
+	// Both fast observation and strict paths must return controlled process.ErrNotFound for unmatched tuples.
+	unmatched := &adapter.FindConnectionOwnerRequest{
+		IpProtocol:         syscall.IPPROTO_UDP,
+		SourceAddress:      "198.18.0.1",
+		SourcePort:         1,
+		DestinationAddress: "198.18.0.2",
+		DestinationPort:    53,
+	}
+	for _, mode := range []OwnerLookupMode{OwnerLookupFastObservation, OwnerLookupStrict} {
+		host.SetOwnerLookupMode(mode)
+		_, err := host.Handle(context.Background(), Request{Identity: id, Method: FindConnectionOwner}, unmatched)
+		if !errors.Is(err, process.ErrNotFound) {
+			t.Fatalf("mode %s: expected process.ErrNotFound for unmatched tuple, got %v", mode.String(), err)
+		}
+	}
+}
