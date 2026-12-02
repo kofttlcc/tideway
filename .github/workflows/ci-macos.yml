@@ -5,6 +5,8 @@ on:
     branches:
       - main
       - 'feat/**'
+    tags:
+      - 'v*'
   pull_request:
     branches:
       - main
@@ -53,7 +55,7 @@ jobs:
 
   go-core-build-and-test:
     name: Go Core Tests & Build (macOS Apple Silicon)
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[run-macos]')
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, '[run-macos]')
     needs: static-verify
     runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     timeout-minutes: 25
@@ -132,7 +134,7 @@ jobs:
 
   swift-unit-and-e2e-tests:
     name: Swift Unit & E2E Suites (macOS Apple Silicon)
-    if: (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[run-macos]')) && inputs.run_mode != 'go-only'
+    if: (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, '[run-macos]')) && inputs.run_mode != 'go-only'
     needs: go-core-build-and-test
     runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     timeout-minutes: 35
@@ -202,8 +204,10 @@ jobs:
 
   package-release-installer:
     name: Build & Package macOS ARM64 Installer (.pkg)
-    if: (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[run-macos]')) && inputs.run_mode != 'go-only'
+    if: (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, '[run-macos]')) && inputs.run_mode != 'go-only'
     needs: [go-core-build-and-test, swift-unit-and-e2e-tests]
+    permissions:
+      contents: write
     runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     timeout-minutes: 25
     steps:
@@ -264,12 +268,18 @@ jobs:
           汐流 (Tideway) macOS Apple Silicon (arm64) 本機自用安裝包說明
           ============================================================
           1. 本安裝包由 GitHub Actions Apple Silicon macOS 環境自動編譯並通過全部單元與端對端測試後打包。
-          2. 採用本機自用 ad-hoc Hardened Runtime 簽署（不含個人 Apple Developer 憑證），適用 macOS 13.0+ (Apple Silicon)。
+          2. 採用本機自用 ad-hoc Hardened Runtime 簽署（不含付費 Apple Developer ID 公證憑證），適用 macOS 13.0+ (Apple Silicon)。
              - 可直接安裝並使用完整圖形介面、原生設定編輯器與標準代理模式。
              - 若需啟用特權 root TUN 全流量模式，因安全防呆契約要求已簽署的 Apple Development 憑證，請於本機 Mac 以免費個人 Apple ID 憑證重新簽署後打包。
-          3. 從瀏覽器下載解壓後，請在終端機執行：
-             xattr -dr com.apple.quarantine Tideway-local-install.pkg
-             sudo installer -pkg Tideway-local-install.pkg -target /
+          3. 【macOS 15+ 出現「無法驗證 / 只有完成和丟到垃圾桶」的官方安裝方法】
+             因未經付費公證且由瀏覽器下載，macOS 會附加隔離標記，這屬於蘋果預設安全機制，並非檔案損壞。
+             ▶ 方法一（免終端機，圖形介面直接開啟）：
+               (1) 雙擊 Tideway-local-install.pkg 出現提示時，點選「完成」（切勿點丟到垃圾桶）。
+               (2) 開啟「系統設定 → 隱私權與安全性」，捲動至最下方「安全性」區塊。
+               (3) 點選 Tideway-local-install.pkg 旁邊的「仍要打開」並輸入密碼，即可正常啟動安裝程式。
+             ▶ 方法二（終端機解除瀏覽器隔離標記並安裝）：
+               xattr -dr com.apple.quarantine Tideway-local-install.pkg
+               sudo installer -pkg Tideway-local-install.pkg -target /
           4. 如需檢驗檔案完整性，可執行：
              shasum -a 256 -c SHA256SUMS.txt
           EOF
@@ -281,6 +291,67 @@ jobs:
           name: tideway-macos-arm64-installer
           retention-days: 30
           path: /tmp/tideway-shared-scratch/delivery/release-upload/
+
+      - name: Publish permanent GitHub Release with direct .pkg downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          DELIVERY_DIR=/tmp/tideway-shared-scratch/delivery
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+          else
+            SHORT_SHA="${GITHUB_SHA:0:7}"
+            RELEASE_TAG="v21.0-build.${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
+          fi
+          RELEASE_TITLE="汐流 Tideway ${RELEASE_TAG} (macOS Apple Silicon)"
+          cat <<EOF > "$DELIVERY_DIR/RELEASE_NOTES.md"
+          ## 汐流 (Tideway) macOS Apple Silicon (arm64) 自動建置發佈
+
+          - **版本標籤**：\`${RELEASE_TAG}\`
+          - **來源分支 / 提交**：\`${GITHUB_REF_NAME}\` (\`${GITHUB_SHA:0:7}\`)
+          - **自動化驗證**：已於 GitHub Actions Apple Silicon macOS 通過全部靜態檢查、Go 核心單元測試、Swift 單元測試、端對端測試與跨磁碟卷相容性驗證。
+
+          ### 直接下載主安裝包
+          在下方 **Assets** 區塊直接下載 **\`Tideway-local-install.pkg\`** 即可（其餘三個 \`service-*.pkg\` 為系統背景服務進階管理包，一般安裝只需主安裝包）。
+
+          ---
+
+          ### 解決 macOS 15+ 雙擊 \`.pkg\` 提示「無法驗證 / 只有『完成』和『丟到垃圾桶』」
+          由於本專案為個人免費自用版本、未購買每年 99 美元的 Apple Developer ID 公證憑證，從瀏覽器下載後 macOS 15+ 會自動為檔案加上瀏覽器隔離標記，且不再於右鍵選單顯示「打開」。**安裝檔本身完全正常，並非損壞**，請使用以下任一蘋果官方方式安裝：
+
+          #### 方法一：圖形介面開啟（推薦，完全免終端機）
+          1. 雙擊 \`Tideway-local-install.pkg\` 彈出「無法驗證」視窗時，點選 **「完成」**（請勿點「丟到垃圾桶」）。
+          2. 開啟 **系統設定 → 隱私權與安全性**，滑到最下方 **「安全性」** 區塊。
+          3. 在被封鎖的 \`Tideway-local-install.pkg\` 提示旁，點選 **「仍要打開」** 並再次確認，即可正常啟動安裝程式。
+          4. 安裝完成後，若首次開啟 \`Tideway.app\` 也出現類似提示，重複一次「系統設定 → 隱私權與安全性 → 仍要打開」即可。
+
+          #### 方法二：終端機安裝（一步完成）
+          若已透過瀏覽器下載到「下載項目」資料夾，開啟終端機執行：
+          \`\`\`bash
+          cd ~/Downloads
+          xattr -dr com.apple.quarantine Tideway-local-install.pkg
+          sudo installer -pkg Tideway-local-install.pkg -target /
+          \`\`\`
+
+          ---
+
+          ### 功能範圍提醒
+          - 本安裝包採用本機自用 ad-hoc Hardened Runtime 簽署，安裝後可直接開啟完整介面、使用雙層原生設定編輯器與標準代理模式。
+          - 若需啟用特權 root TUN 全流量接管（含遊戲全流量），因內建安全契約嚴格要求已簽署的 Apple Development 憑證，請於本機 Mac 以您個人的免費 Apple ID 憑證重新簽署後打包。
+          EOF
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" --clobber "$DELIVERY_DIR/release-upload/"*
+            gh release edit "$RELEASE_TAG" --title "$RELEASE_TITLE" --notes-file "$DELIVERY_DIR/RELEASE_NOTES.md" --latest
+          else
+            gh release create "$RELEASE_TAG" \
+              --target "$GITHUB_SHA" \
+              --title "$RELEASE_TITLE" \
+              --notes-file "$DELIVERY_DIR/RELEASE_NOTES.md" \
+              --latest \
+              "$DELIVERY_DIR/release-upload/"*
+          fi
+          gh release view "$RELEASE_TAG" --json url,tagName,assets --jq '{url, tagName, assets: [.assets[] | {name, size}]}'
 
       - name: Report final disk usage
         if: always()
