@@ -89,10 +89,10 @@ func captureWatchedFileStat(path string) (watchedFileStat, bool) {
 		ino:       st.Ino,
 		size:      st.Size,
 		mode:      st.Mode,
-		mtimeSec:  st.Mtimespec.Sec,
-		mtimeNsec: st.Mtimespec.Nsec,
-		ctimeSec:  st.Ctimespec.Sec,
-		ctimeNsec: st.Ctimespec.Nsec,
+		mtimeSec:  st.Mtim.Sec,
+		mtimeNsec: st.Mtim.Nsec,
+		ctimeSec:  st.Ctim.Sec,
+		ctimeNsec: st.Ctim.Nsec,
 	}, true
 }
 
