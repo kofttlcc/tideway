@@ -1275,7 +1275,7 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
         }
         self.flushDebounceInterval = max(0, flushDebounceInterval)
         self.calendar = calendar
-        self.persistenceActor = TidewayTrafficStatsPersistenceActor(dataRoot: dataRoot, dbURL: self.sqliteURL)
+        self.persistenceActor = TidewayTrafficStatsPersistenceActor(dataRoot: dataRoot, dbURL: self.sqliteURL, ioLock: self.syncSQLiteLock)
 
         try Self.ensurePrivateDirectory(dataRoot)
         if deferDiskLoad {
@@ -2496,11 +2496,13 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
 private actor TidewayTrafficStatsPersistenceActor {
     private let dbURL: URL
     private let dataRoot: URL
+    private let ioLock: NSLock
     private nonisolated(unsafe) var db: OpaquePointer?
 
-    init(dataRoot: URL, dbURL: URL) {
+    init(dataRoot: URL, dbURL: URL, ioLock: NSLock) {
         self.dataRoot = dataRoot
         self.dbURL = dbURL
+        self.ioLock = ioLock
     }
 
     deinit {
@@ -2508,15 +2510,17 @@ private actor TidewayTrafficStatsPersistenceActor {
     }
 
     func commit(_ batch: TidewayTrafficStatsStore.PersistenceBatch) throws {
-        try TidewayTrafficStatsStore.ensurePrivateDirectory(dataRoot)
-        try openIfNeeded()
-        guard let handle = db else {
-            throw TidewayError.unavailable("SQLite 流量統計資料庫未開啟")
+        try ioLock.withLock {
+            try TidewayTrafficStatsStore.ensurePrivateDirectory(dataRoot)
+            try openIfNeededLocked()
+            guard let handle = db else {
+                throw TidewayError.unavailable("SQLite 流量統計資料庫未開啟")
+            }
+            try TidewayTrafficStatsSQLiteBridge.applyBatch(batch, db: handle)
         }
-        try TidewayTrafficStatsSQLiteBridge.applyBatch(batch, db: handle)
     }
 
-    private func openIfNeeded() throws {
+    private func openIfNeededLocked() throws {
         if db != nil { return }
         db = try TidewayTrafficStatsSQLiteBridge.openDatabase(at: dbURL)
     }
@@ -2847,11 +2851,20 @@ private enum TidewayTrafficStatsSQLiteBridge {
     }
 
     private static func exec(_ db: OpaquePointer, _ sql: String) throws {
-        var errMsg: UnsafeMutablePointer<CChar>?
-        let rc = sqlite3_exec(db, sql, nil, nil, &errMsg)
-        if rc != SQLITE_OK {
+        var attempt = 0
+        while true {
+            var errMsg: UnsafeMutablePointer<CChar>?
+            let rc = sqlite3_exec(db, sql, nil, nil, &errMsg)
+            if rc == SQLITE_OK {
+                return
+            }
             let msg = errMsg.map { String(cString: $0) } ?? String(cString: sqlite3_errmsg(db))
             if let errMsg { sqlite3_free(errMsg) }
+            if (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) && attempt < 15 {
+                attempt += 1
+                Thread.sleep(forTimeInterval: 0.02 * Double(attempt))
+                continue
+            }
             throw TidewayError.unavailable("SQLite 執行失敗（\(rc)）：\(msg)")
         }
     }
