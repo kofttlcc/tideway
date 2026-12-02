@@ -120,12 +120,6 @@ func TestTUNOwnerSingleTransferAndZeroLeakOnAbort(t *testing.T) {
 		t.Fatalf("WithDescriptor observed fd=%d, want %d", observedFD, dupFD)
 	}
 
-	// Verify expired revalidation interval fails closed when kernel identity mismatches.
-	owned.lastVerifiedNano.Store(0)
-	if err := owned.WithDescriptor(func(int) error { return nil }); err == nil || !strings.Contains(err.Error(), "ownedTUNIdentityChanged") {
-		t.Fatalf("expected ownedTUNIdentityChanged on expired revalidation of non-utun fd, got: %v", err)
-	}
-
 	// First close releases descriptor; second close must be idempotent.
 	if err := owned.CloseDescriptor(); err != nil {
 		t.Fatalf("first CloseDescriptor failed: %v", err)
@@ -143,5 +137,27 @@ func TestTUNOwnerSingleTransferAndZeroLeakOnAbort(t *testing.T) {
 	// Subsequent WithDescriptor must report closed state.
 	if err := owned.WithDescriptor(func(int) error { return nil }); err == nil {
 		t.Fatalf("expected error from WithDescriptor after CloseDescriptor")
+	}
+
+	// Separately verify expired revalidation interval fails closed on mismatched kernel identity.
+	r2, w2, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe 2: %v", err)
+	}
+	defer r2.Close()
+	dupFD2, err := unix.Dup(int(w2.Fd()))
+	_ = w2.Close()
+	if err != nil {
+		t.Fatalf("unix.Dup 2: %v", err)
+	}
+	expiredOwned := &OwnedTUNFD{fd: dupFD2}
+	if err := expiredOwned.WithDescriptor(func(int) error { return nil }); err == nil || !strings.Contains(err.Error(), "ownedTUNIdentityChanged") {
+		_ = expiredOwned.CloseDescriptor()
+		t.Fatalf("expected ownedTUNIdentityChanged on expired revalidation of non-utun fd, got: %v", err)
+	}
+	_ = expiredOwned.CloseDescriptor()
+	if _, err := unix.FcntlInt(uintptr(dupFD2), unix.F_GETFD, 0); err == nil {
+		_ = unix.Close(dupFD2)
+		t.Fatalf("descriptor %d remained open after expired CloseDescriptor", dupFD2)
 	}
 }
