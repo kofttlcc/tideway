@@ -1236,12 +1236,18 @@ struct TidewayCSTTests {
             }
         }
 
-        // 1b. Existing urltest with idle_timeout="5m" rejects interval="10m" even when draft.idleTimeout is empty
+        // 1b. Existing urltest with idle_timeout="5m" rejects interval="10m" when idleTimeout="5m" is kept,
+        //     and clearing idleTimeout="" while setting interval="45m" (> 30m default) is also rejected.
         var badEdit = try #require(TidewayCSTModel.inspect(editor).policyGroups.first { $0.tag == "AutoIdle5m" }?.draft)
-        badEdit.idleTimeout = ""
         badEdit.interval = "10m"
         await #expect(throws: NativeUIFailure.self) {
             try await TidewayCSTModel.upsertPolicyGroup(editor, draft: badEdit)
+        }
+        var badClearEdit = badEdit
+        badClearEdit.idleTimeout = ""
+        badClearEdit.interval = "45m"
+        await #expect(throws: NativeUIFailure.self) {
+            try await TidewayCSTModel.upsertPolicyGroup(editor, draft: badClearEdit)
         }
 
         // 1c. urltest tolerance < 0 or > 65535
@@ -1556,16 +1562,21 @@ struct TidewayCSTTests {
         #expect(updatedObj["interval"] as? String == "45m")
         #expect(updatedObj["idle_timeout"] as? String == "1h")
 
-        // 5. Update path with empty draft.idleTimeout preserves existing JSON "idle_timeout": "1h"
-        var preserveEdit = try #require(TidewayCSTModel.inspect(editor).policyGroups.first { $0.tag == "Auto5m" }?.draft)
-        preserveEdit.idleTimeout = ""
-        preserveEdit.interval = "40m"
-        try await TidewayCSTModel.upsertPolicyGroup(editor, draft: preserveEdit)
-        let afterPreserveRoot = try TidewayCSTTestHarness.rootJSONObject(editor)
-        let afterPreserveOutbounds = try #require(afterPreserveRoot["outbounds"] as? [[String: Any]])
-        let preservedObj = try #require(afterPreserveOutbounds.first { ($0["tag"] as? String) == "Auto5m" })
-        #expect(preservedObj["interval"] as? String == "40m")
-        #expect(preservedObj["idle_timeout"] as? String == "1h")
+        // 5. Update path with empty draft.idleTimeout clears JSON "idle_timeout" back to sing-box 30m default
+        //    (rejecting interval > 30m and accepting valid interval <= 30m).
+        var clearEdit = try #require(TidewayCSTModel.inspect(editor).policyGroups.first { $0.tag == "Auto5m" }?.draft)
+        clearEdit.idleTimeout = ""
+        clearEdit.interval = "40m"
+        await #expect(throws: NativeUIFailure.self) {
+            try await TidewayCSTModel.upsertPolicyGroup(editor, draft: clearEdit)
+        }
+        clearEdit.interval = "10m"
+        try await TidewayCSTModel.upsertPolicyGroup(editor, draft: clearEdit)
+        let afterClearRoot = try TidewayCSTTestHarness.rootJSONObject(editor)
+        let afterClearOutbounds = try #require(afterClearRoot["outbounds"] as? [[String: Any]])
+        let clearedObj = try #require(afterClearOutbounds.first { ($0["tag"] as? String) == "Auto5m" })
+        #expect(clearedObj["interval"] as? String == "10m")
+        #expect(clearedObj["idle_timeout"] == nil)
 
         // 6. Verify sing-box check, NativeCoreWorker --mode check, and sing-box run all pass
         let finalBytes = try editor.serializedNative(try editor.rootReference())

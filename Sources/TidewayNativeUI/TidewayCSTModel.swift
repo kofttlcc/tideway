@@ -1642,12 +1642,16 @@ package enum TidewayCSTModel {
 
         let effectiveIdleTimeout: String?
         let trimmedDraftIdle = draft.idleTimeout.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedDraftIdle.isEmpty {
-            if draft.kind == .urltest || draft.kind == .fallback {
+        if draft.kind == .urltest || draft.kind == .fallback {
+            if !trimmedDraftIdle.isEmpty {
                 if let idleErr = validateURLTestIdleTimeout(trimmedDraftIdle) {
                     throw NativeUIFailure.catalog(idleErr)
                 }
+                effectiveIdleTimeout = trimmedDraftIdle
+            } else {
+                effectiveIdleTimeout = nil
             }
+        } else if !trimmedDraftIdle.isEmpty {
             effectiveIdleTimeout = trimmedDraftIdle
         } else if let rawExistingIdle = preScaffoldExisting?["idle_timeout"] {
             guard let existingIdleStr = rawExistingIdle as? String else {

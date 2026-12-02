@@ -2247,6 +2247,11 @@ struct TidewayAppHeadlessTests {
         let cumCurl = try #require(cumulativeStats.byProcess.first { $0.displayName == "curl" })
         #expect(cumCurl.connectionCount == 1)
         #expect(cumCurl.uploadBytes == 4_096)
+        #expect(cumulativeStats.totalUploadBytes == 200_000 + 16_441)
+        #expect(cumulativeStats.totalDownloadBytes == 500_000 + 76_082)
+        // Switching to the Traffic Stats subtab forces immediate breakdown refresh past the 1s throttle
+        coordinator.selectedTab = .connections
+        coordinator.connectionsSubTab = .stats
         #expect(coordinator.statsSnapshot.totalUploadBytes == 200_000 + 16_441)
         #expect(coordinator.statsSnapshot.totalDownloadBytes == 500_000 + 76_082)
 
