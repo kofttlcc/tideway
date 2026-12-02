@@ -196,6 +196,7 @@ def main() -> None:
         f"-X local.xiliu/nativeworker/internal/platform.CoreCommit={COMMIT}",
         f"-X local.xiliu/nativeworker/internal/platform.BuildRevision={BUILD_REVISION}",
         "-X local.xiliu/nativeworker/internal/platform.SourceKind=local-vendor",
+        "-X runtime.godebugDefault=multipathtcp=0,tlssha1=1",
     ]
     if args.team:
         worker_ldflags_parts.append(f"-X local.xiliu/nativeworker/internal/parent.ExpectedTeam={args.team}")

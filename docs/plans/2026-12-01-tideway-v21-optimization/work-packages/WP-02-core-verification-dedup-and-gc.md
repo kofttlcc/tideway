@@ -8,7 +8,7 @@
 | **Downstream** | `WP-03`（共用 `Sources/XiliuNativeTransport/CoreLifecycleCoordinator.swift`） |
 | **Branch** | `feat/tideway-v21-upgrade` |
 | **Standard Commit Message** | `perf(core): deduplicate parent trust hashing, stream WorkerSHA256, and bound Go worker GC memory` |
-| **Status** | `PENDING` |
+| **Status** | `DONE (REMOTE-STATIC-VERIFIED)` |
 
 ---
 

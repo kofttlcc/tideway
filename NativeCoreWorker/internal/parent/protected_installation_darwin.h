@@ -60,22 +60,49 @@ static NSDictionary *trustJSON(NSData *data) {
 static NSDictionary *trustProtectedJSON(NSString *path,NSUInteger limit) {
  return protectedPath(path)?trustJSON(boundedData(path,limit)):nil;
 }
-static BOOL trustFileRecord(NSString *version,NSString *relative,NSDictionary *record) {
+static BOOL trustFileRecordCached(
+    NSString *version,
+    NSString *relative,
+    NSDictionary *record,
+    NSMutableDictionary<NSString *, NSString *> *prehashed
+) {
  if(!trustRelative(relative) || !trustKeys(record,@[@"bytes",@"sha256",@"mode"]) || !trustHex(record[@"sha256"],64) || !trustInteger(record[@"bytes"],512*1024*1024) || !trustInteger(record[@"mode"],0777))return NO;
  NSString *path=[version stringByAppendingPathComponent:relative];struct stat st={0};
- return protectedPath(path) && !lstat(path.fileSystemRepresentation,&st) && S_ISREG(st.st_mode) && st.st_size==[record[@"bytes"] longLongValue] && (st.st_mode&0777)==[record[@"mode"] unsignedIntValue] && same(hashFile(path),record[@"sha256"]);
+ if(!protectedPath(path) || lstat(path.fileSystemRepresentation,&st) || !S_ISREG(st.st_mode) || st.st_size!=[record[@"bytes"] longLongValue] || (st.st_mode&0777)!=[record[@"mode"] unsignedIntValue])return NO;
+ NSString *digest=prehashed[path];
+ if(!digest) {
+  digest=hashFile(path);
+  if(!digest)return NO;
+  if(prehashed)prehashed[path]=digest;
+ }
+ return same(digest,record[@"sha256"]);
 }
-static BOOL trustDevelopmentComponent(NSString *path,NSDictionary *component,NSString *team) {
+static BOOL trustDevelopmentComponentCached(
+    NSString *path,
+    NSDictionary *component,
+    NSString *team,
+    NSMutableDictionary<NSString *, NSString *> *prehashed
+) {
  if(!trustKeys(component,@[@"path",@"identifier",@"sha256",@"cdhash"]) || !trustHex(component[@"sha256"],64) || !trustHex(component[@"cdhash"],40))return NO;
  NSString *identifier=component[@"identifier"];
  if(![identifier isKindOfClass:NSString.class] || !identifier.length || [identifier rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-"] invertedSet]].location!=NSNotFound)return NO;
- NSDictionary *info=signing(path,NO);
- if(!codePolicy(info,team,YES) || !same(info[(__bridge NSString *)kSecCodeInfoIdentifier],identifier) || !same(cdhash(info),component[@"cdhash"]) || !same(hashFile(path),component[@"sha256"]))return NO;
+ NSString *digest=prehashed[path];
+ if(!digest) {
+  digest=hashFile(path);
+  if(!digest)return NO;
+  if(prehashed)prehashed[path]=digest;
+ }
+ if(!same(digest,component[@"sha256"]))return NO;
  NSString *text=[NSString stringWithFormat:@"anchor apple generic and certificate leaf[subject.OU] = \"%@\" and identifier \"%@\" and cdhash H\"%@\" and certificate leaf[subject.CN] = \"Apple Development:\"*",team,identifier,component[@"cdhash"]];
- SecRequirementRef requirement=NULL;SecStaticCodeRef code=NULL;
+ SecRequirementRef requirement=NULL;SecStaticCodeRef code=NULL;CFDictionaryRef raw=NULL;NSDictionary *info=nil;
  BOOL ok=SecRequirementCreateWithString((__bridge CFStringRef)text,0,&requirement)==errSecSuccess &&
   SecStaticCodeCreateWithPath((__bridge CFURLRef)[NSURL fileURLWithPath:path],0,&code)==errSecSuccess &&
-  SecStaticCodeCheckValidity(code,kSecCSStrictValidate,requirement)==errSecSuccess;
+  SecStaticCodeCheckValidity(code,kSecCSStrictValidate,requirement)==errSecSuccess &&
+  SecCodeCopySigningInformation(code,kSecCSSigningInformation,&raw)==errSecSuccess;
+ if(ok) {
+  info=CFBridgingRelease(raw);
+  ok=codePolicy(info,team,YES) && same(info[(__bridge NSString *)kSecCodeInfoIdentifier],identifier) && same(cdhash(info),component[@"cdhash"]);
+ }
  if(code)CFRelease(code);if(requirement)CFRelease(requirement);return ok;
 }
 static BOOL isProtectedAppContents(NSString *contents) {
@@ -84,7 +111,12 @@ static BOOL isProtectedAppContents(NSString *contents) {
  NSArray *parts=[rest pathComponents];
  return parts.count==3 && trustRelative(parts[0]) && [parts[1] isEqualToString:@"Xiliu.app"] && [parts[2] isEqualToString:@"Contents"];
 }
-static NSDictionary *trustInstallation(NSString *contents,NSString *team,NSString *workerRelative) {
+static NSDictionary *trustInstallationCached(
+    NSString *contents,
+    NSString *team,
+    NSString *workerRelative,
+    NSMutableDictionary<NSString *, NSString *> *prehashed
+) {
  if(!isProtectedAppContents(contents) || !validTeamIdentifier(team))return nil;
  NSString *version=contents.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent;
  NSDictionary *manifest=trustProtectedJSON([version stringByAppendingPathComponent:@"Installation.json"],4*1024*1024);
@@ -107,17 +139,22 @@ static NSDictionary *trustInstallation(NSString *contents,NSString *team,NSStrin
   layouts[@"coreworker"]=@[[@"Xiliu.app/Contents/" stringByAppendingString:workerRelative],@"local.xiliu.native.coreworker"];
  }
  if(![[NSSet setWithArray:components.allKeys] isEqualToSet:[NSSet setWithArray:layouts.allKeys]])return nil;
+ NSMutableSet<NSString *> *verifiedComponentPaths=[NSMutableSet setWithCapacity:layouts.count];
  for(NSString *role in layouts) {
   NSArray *layout=layouts[role];
   NSDictionary *item=components[role];
   if(!trustKeys(item,@[@"path",@"identifier",@"sha256",@"cdhash"]) ||
      !same(item[@"path"],layout[0]) || !same(item[@"identifier"],layout[1]) ||
-     !trustFileRecord(version,item[@"path"],files[item[@"path"]]) ||
+     !trustFileRecordCached(version,item[@"path"],files[item[@"path"]],prehashed) ||
      !same(files[item[@"path"]][@"sha256"],item[@"sha256"]))return nil;
-  if(!trustDevelopmentComponent([version stringByAppendingPathComponent:item[@"path"]],item,team))return nil;
+  if(!trustDevelopmentComponentCached([version stringByAppendingPathComponent:item[@"path"]],item,team,prehashed))return nil;
+  [verifiedComponentPaths addObject:item[@"path"]];
  }
  if([manifest[@"format"] isEqual:@2]) {
-  for(NSString *relative in files)if(!trustFileRecord(version,relative,files[relative]))return nil;
+  for(NSString *relative in files) {
+   if([verifiedComponentPaths containsObject:relative])continue;
+   if(!trustFileRecordCached(version,relative,files[relative],prehashed))return nil;
+  }
   for(NSString *relative in directories){
    if(!trustRelative(relative) || !trustInteger(directories[relative],0777))return nil;
    NSString *path=[version stringByAppendingPathComponent:relative];struct stat st={0};
@@ -134,8 +171,8 @@ static NSDictionary *trustInstallation(NSString *contents,NSString *team,NSStrin
  if(trustAuxiliaryCleanup())return nil;
  return manifest;
 }
-static BOOL installationRole(NSString *contents,NSString *workerRelative,NSString *relative,NSDictionary *pin,NSString *team) {
- NSDictionary *manifest=trustInstallation(contents,team,workerRelative);if(!manifest)return NO;
+static BOOL installationRoleFromManifest(NSDictionary *manifest,NSString *workerRelative,NSString *relative,NSDictionary *pin) {
+ if(!manifest)return NO;
  NSString *role=nil;
  if(same(relative,@"MacOS/XiliuApp"))role=@"app";
  else if(same(relative,@"Resources/native-sing-box"))role=@"core";

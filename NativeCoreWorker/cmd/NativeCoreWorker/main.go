@@ -9,12 +9,22 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 
 	C "github.com/sagernet/sing-box/constant"
 	"local.xiliu/nativeworker/internal/platform"
 	"local.xiliu/nativeworker/internal/session"
 	"local.xiliu/nativeworker/internal/wire"
 )
+
+func configureWorkerMemoryPolicy() {
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(30)
+	}
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(112 << 20)
+	}
+}
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "version" {
@@ -43,6 +53,7 @@ func main() {
 
 	switch *mode {
 	case "worker":
+		configureWorkerMemoryPolicy()
 		if *configPath != "" || *workingDir != "" {
 			fmt.Fprintln(os.Stderr, "--config and --working-dir are only valid with --mode check")
 			os.Exit(64)

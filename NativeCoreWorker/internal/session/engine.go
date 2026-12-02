@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -554,8 +555,11 @@ func (e *Engine) Reload(ctx context.Context, raw []byte, workingDir string, tunO
 	if _, err := e.stopLocked(ctx); err != nil {
 		return errors.Join(err, closeUnowned())
 	}
+	debug.FreeOSMemory()
 
-	return e.startLocked(ctx, raw, workingDir, tunOwner)
+	err := e.startLocked(ctx, raw, workingDir, tunOwner)
+	debug.FreeOSMemory()
+	return err
 }
 
 // Stop executes a single-Wait teardown of the active Box and platform host.
@@ -568,6 +572,7 @@ func (e *Engine) Stop(ctx context.Context) (StopReceipt, error) {
 	if e.fakeIPStorage != nil {
 		_ = e.fakeIPStorage.Flush()
 	}
+	debug.FreeOSMemory()
 	return receipt, err
 }
 

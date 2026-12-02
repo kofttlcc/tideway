@@ -13,5 +13,15 @@ int xiliu_broker_verify_utun_fast(
     uint32_t expected_control_id,
     uint32_t expected_unit
 );
+int xiliu_parent_peer_matches(
+    int fd,
+    int expected_pid,
+    uint32_t expected_uid,
+    uint32_t expected_exec_version,
+    uint64_t expected_start_sec,
+    uint64_t expected_start_usec,
+    const char *expected_boot_id,
+    int require_ppid
+);
 void xiliu_parent_free(void *value);
 #endif

@@ -448,9 +448,14 @@ package final class CoreWorkerSession: NativeWorker, @unchecked Sendable {
         defer {
             for ptr in cArgs where ptr != nil { free(ptr) }
         }
+        let parentEnv = ProcessInfo.processInfo.environment
+        let gogc = parentEnv["GOGC"].flatMap { $0.isEmpty ? nil : $0 } ?? "30"
+        let gomemlimit = parentEnv["GOMEMLIMIT"].flatMap { $0.isEmpty ? nil : $0 } ?? "112MiB"
         let env = [
             "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
-            "HOME=\(NSHomeDirectory())"
+            "HOME=\(NSHomeDirectory())",
+            "GOGC=\(gogc)",
+            "GOMEMLIMIT=\(gomemlimit)"
         ]
         let cEnv: [UnsafeMutablePointer<CChar>?] = env.map { $0.withCString { strdup($0) } } + [nil]
         defer {
@@ -1460,9 +1465,14 @@ package actor CoreLifecycleCoordinator {
             }
             let cArgs: [UnsafeMutablePointer<CChar>?] = args.map { $0.withCString { strdup($0) } } + [nil]
             defer { for ptr in cArgs where ptr != nil { free(ptr) } }
+            let parentEnv = ProcessInfo.processInfo.environment
+            let gogc = parentEnv["GOGC"].flatMap { $0.isEmpty ? nil : $0 } ?? "30"
+            let gomemlimit = parentEnv["GOMEMLIMIT"].flatMap { $0.isEmpty ? nil : $0 } ?? "112MiB"
             let env = [
                 "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
-                "HOME=\(NSHomeDirectory())"
+                "HOME=\(NSHomeDirectory())",
+                "GOGC=\(gogc)",
+                "GOMEMLIMIT=\(gomemlimit)"
             ]
             let cEnv: [UnsafeMutablePointer<CChar>?] = env.map { $0.withCString { strdup($0) } } + [nil]
             defer { for ptr in cEnv where ptr != nil { free(ptr) } }
