@@ -34,14 +34,14 @@ package enum NativeLocalInstallation {
     }
 
     package struct Component: Codable, Sendable {
-        let path: String, identifier: String, sha256: String, cdhash: String
+        package let path: String, identifier: String, sha256: String, cdhash: String
     }
 
     package struct Manifest: Codable, Sendable {
-        let format: Int, release: String, service: String
-        let files: [String: FileRecord], directories: [String: UInt16], components: [String: Component]
-        let daemonSHA256: String
-        let signing: NativeSigningPolicy.Installation?
+        package let format: Int, release: String, service: String
+        package let files: [String: FileRecord], directories: [String: UInt16], components: [String: Component]
+        package let daemonSHA256: String
+        package let signing: NativeSigningPolicy.Installation?
     }
 
     package struct UpdateRecord: Codable, Sendable {
