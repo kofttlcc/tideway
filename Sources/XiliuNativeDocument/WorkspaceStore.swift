@@ -66,8 +66,18 @@ package struct NativeSaveResult: Sendable {
 package struct NativeStorePolicy: Sendable {
     package let maximumSourceBytes: Int?
     package let maximumOperationBytes: Int?
-    package init(maximumSourceBytes: Int? = nil, maximumOperationBytes: Int? = nil) {
-        self.maximumSourceBytes = maximumSourceBytes; self.maximumOperationBytes = maximumOperationBytes
+    package let maxRetainedOperations: Int
+    package let maxRetainedRevisions: Int
+    package init(
+        maximumSourceBytes: Int? = nil,
+        maximumOperationBytes: Int? = nil,
+        maxRetainedOperations: Int = 16,
+        maxRetainedRevisions: Int = 20
+    ) {
+        self.maximumSourceBytes = maximumSourceBytes
+        self.maximumOperationBytes = maximumOperationBytes
+        self.maxRetainedOperations = max(2, maxRetainedOperations)
+        self.maxRetainedRevisions = max(5, maxRetainedRevisions)
     }
 }
 package enum NativeStoreCut: String, Codable, CaseIterable, Sendable {
@@ -152,6 +162,13 @@ struct StoreConflictRecord: Codable {
     let workObservation: NativeFileGuard?
     let workIssue: String?
 }
+struct StoreHistoryFloor: Codable, Equatable {
+    let format: Int
+    let documentID: UUID
+    let floorRevisionID: UUID
+    let floorRevision: UInt64
+    let floorCommitDigest: String
+}
 
 /// Single actor writer plus advisory cross-instance lock. External writers remain independent.
 package actor NativeWorkspaceStore {
@@ -183,10 +200,12 @@ package actor NativeWorkspaceStore {
                          cancellation: NativeCancellation? = nil) throws -> NativeHistoryWindow {
         let lock = try StoreLock(root: root, cancellation: cancellation); defer { withExtendedLifetime(lock) {} }
         let current = try view(cancellation: cancellation)
+        let floor = try readHistoryFloor()
         var result: [NativeStoredVersion] = [], count = 0, next = current.committed
         while let revision = next {
             try storeCheckpoint(cancellation); count += 1
             if limit == nil || result.count < max(0, limit!) { result.append(try materialized(revision, cancellation: cancellation)) }
+            if let floor, revision.id == floor.floorRevisionID { break }
             let commit = try storeDecode(StoreCommit.self, required(revisions.directory(revision.id.uuidString), "commit.json").data)
             next = try commit.parentRevisionID.map { try loadRevision($0, expectedCommit: commit.parentCommitDigest, cancellation: cancellation) }
         }
@@ -197,9 +216,11 @@ package actor NativeWorkspaceStore {
         let lock = try StoreLock(root: root, cancellation: cancellation); defer { withExtendedLifetime(lock) {} }
         let current = try view(cancellation: cancellation)
         guard current.basis == expectedBasis else { throw NativeStoreFailure.staleBasis }
+        let floor = try readHistoryFloor()
         var next = current.committed
         while let revision = next {
             if revision.id == id { return try materialized(revision, cancellation: cancellation) }
+            if let floor, revision.id == floor.floorRevisionID { break }
             let commit = try storeDecode(StoreCommit.self, required(revisions.directory(revision.id.uuidString), "commit.json").data)
             next = try commit.parentRevisionID.map { try loadRevision($0, expectedCommit: commit.parentCommitDigest, cancellation: cancellation) }
         }
@@ -219,6 +240,7 @@ package actor NativeWorkspaceStore {
         let lock=try StoreLock(root:root,cancellation:cancellation);defer{withExtendedLifetime(lock){}}
         let current=try view(cancellation:cancellation)
         guard let head=current.committed else{throw NativeStoreFailure.staleBasis}
+        let floor = try readHistoryFloor()
         var values:[NativePortableRevision]=[],next:NativeStoreRevision?=head
         while let revision=next {
             let material=try materialized(revision,cancellation:cancellation)
@@ -226,6 +248,7 @@ package actor NativeWorkspaceStore {
             let commit=try storeDecode(StoreCommit.self,commitFile.data)
             values.append(.init(id:revision.id,source:revision.source.bytes,metadata:revision.metadataBytes,commit:commitFile.data,
                 blobs:material.suppliedAssets.map{.init(id:$0.id,bytes:$0.bytes)}))
+            if let floor, revision.id == floor.floorRevisionID { break }
             next=try commit.parentRevisionID.map{try loadRevision($0,expectedCommit:commit.parentCommitDigest,cancellation:cancellation)}
         }
         return .init(documentID:head.metadata.draft.documentID,versions:Array(values.reversed()))
@@ -340,11 +363,9 @@ package actor NativeWorkspaceStore {
                 guard receipt.fingerprint == record.fingerprint else { throw NativeStoreFailure.integrityFailure("receipt fingerprint") }
                 return .init(receipt: receipt, currentView: try view(cancellation: cancellation), historicalRetry: true)
             }
-        } else { try op.writeNew("request.json", data: storeEncode(record)) }
-        try ensure(op, "local.config.jsonc", request.source.bytes, cancellation)
-        try ensure(op, "local.metadata.json", storeEncode(request.metadata), cancellation)
-        try ensure(op, "local.assets.json", storeEncode(request.metadata.assets), cancellation)
-        for item in request.suppliedAssets { try ensure(op, "asset." + item.id.uuidString + ".bin", item.bytes, cancellation) }
+        } else {
+            try op.writeNew("request.json", data: storeEncode(record), syncFile: false, syncDirectory: false, verifyReadback: false)
+        }
         // Resume only an operation's own prepared, hash-verified revision. Never guess by modification time.
         if let ready = try op.read("revision-ready.json") {
             let manifest = try storeDecode(StoreManifest.self, ready.data)
@@ -372,13 +393,20 @@ package actor NativeWorkspaceStore {
             return try conflictResult(request, record: record, op: op, before: before, reason: "workChangedAfterInputCapture", committed: nil)
         }
         let base = before.commonBase?.source.bytes ?? Data()
-        try ensure(op, "base.config.jsonc", base, cancellation)
-        try ensure(op, "base.metadata.json", before.commonBase?.metadataBytes ?? Data(), cancellation)
-        try ensure(op, "base.assets.json", storeEncode(before.commonBase?.metadata.draft.assets ?? []), cancellation)
-        try ensure(op, "base.current.json", root.read("current.json")?.data ?? Data(), cancellation)
-        if let external = before.work { try ensure(op, "external.config.jsonc", external.bytes, cancellation) }
-        try ensure(op, "external.metadata.json", before.committed?.metadataBytes ?? Data(), cancellation)
-        try ensure(op, "external.assets.json", storeEncode(before.committed?.metadata.draft.assets ?? []), cancellation)
+        let hasExternalDivergence = before.work?.bytes != before.committed?.source.bytes
+        if hasExternalDivergence {
+            try ensure(op, "local.config.jsonc", request.source.bytes, cancellation)
+            try ensure(op, "local.metadata.json", storeEncode(request.metadata), cancellation)
+            try ensure(op, "local.assets.json", storeEncode(request.metadata.assets), cancellation)
+            for item in request.suppliedAssets { try ensure(op, "asset." + item.id.uuidString + ".bin", item.bytes, cancellation) }
+            try ensure(op, "base.config.jsonc", base, cancellation)
+            try ensure(op, "base.metadata.json", before.commonBase?.metadataBytes ?? Data(), cancellation)
+            try ensure(op, "base.assets.json", storeEncode(before.commonBase?.metadata.draft.assets ?? []), cancellation)
+            try ensure(op, "base.current.json", root.read("current.json")?.data ?? Data(), cancellation)
+            if let external = before.work { try ensure(op, "external.config.jsonc", external.bytes, cancellation) }
+            try ensure(op, "external.metadata.json", before.committed?.metadataBytes ?? Data(), cancellation)
+            try ensure(op, "external.assets.json", storeEncode(before.committed?.metadata.draft.assets ?? []), cancellation)
+        }
         try ensure(op, "work-basis.json", storeEncode(before.basis.work), cancellation)
         try fire(.inputCaptured, hooks)
         guard before.basis.current == request.basis.current, before.basis.revisionID == request.basis.revisionID,
@@ -431,21 +459,21 @@ package actor NativeWorkspaceStore {
         let digest = NativeDigest.hash(candidateBytes).hex
         let sourceID: UUID
         if let old = before.committed, old.source.bytes == candidateBytes { sourceID = old.sourceRevisionID }
-        else { sourceID = revisionID; try ensure(dir, "config.jsonc", candidateBytes, cancellation) }
+        else { sourceID = revisionID; try ensure(dir, "config.jsonc", candidateBytes, cancellation, syncFile: true, syncDirectory: false) }
         let metadata = NativeStoredMetadata(format: 1, revision: number, sourceDigest: digest,
             assetBaseDigest: try request.metadata.assetBaseDigest, draft: request.metadata)
         let metadataBytes = try storeEncode(metadata)
-        try ensure(dir, "metadata.json", metadataBytes, cancellation)
-        for asset in request.suppliedAssets { try ensure(dir, "asset." + asset.id.uuidString + ".bin", asset.bytes, cancellation) }
+        try ensure(dir, "metadata.json", metadataBytes, cancellation, syncFile: true, syncDirectory: false)
+        for asset in request.suppliedAssets { try ensure(dir, "asset." + asset.id.uuidString + ".bin", asset.bytes, cancellation, syncFile: true, syncDirectory: false) }
         let commit = StoreCommit(format: 1, documentID: request.metadata.documentID, revisionID: revisionID, revision: number,
             sourceRevisionID: sourceID, sourceDigest: digest, metadataDigest: NativeDigest.hash(metadataBytes).hex,
             assetBaseDigest: metadata.assetBaseDigest, operationID: request.operationID, parentRevisionID: before.committed?.id,
             parentCommitDigest: before.committed?.commitDigest, commonBaseID: before.commonBase?.id)
         let commitBytes = try storeEncode(commit)
-        try ensure(dir, "commit.json", commitBytes, cancellation)
+        try ensure(dir, "commit.json", commitBytes, cancellation, syncFile: true, syncDirectory: false)
         try dir.sync(); try revisions.sync()
         let manifest = StoreManifest(format: 1, commit: commit, commitDigest: NativeDigest.hash(commitBytes).hex)
-        try op.writeNew("revision-ready.json", data: storeEncode(manifest))
+        try op.writeNew("revision-ready.json", data: storeEncode(manifest), syncFile: true, syncDirectory: true, verifyReadback: false)
         try fire(.revisionReady, hooks)
         let candidate = try loadRevision(revisionID, expectedCommit: manifest.commitDigest, cancellation: cancellation)
         // Preserve the observed external basis in the journal for post-commit sync and crash retry.
@@ -464,9 +492,9 @@ package actor NativeWorkspaceStore {
                     return try conflictResult(request, record: record, op: op, before: before, reason: "currentChangedBeforeCommit", committed: nil)
                 }
                 let name = "current.swap." + request.operationID.uuidString + ".json"
-                let staged = try root.writeNew(name, data: bytes)
+                let staged = try root.writeNew(name, data: bytes, syncFile: true, syncDirectory: false, verifyReadback: false)
                 ready = .init(stagedName: name, stagedGuard: staged, expected: request.basis.current, digest: NativeDigest.hash(bytes).hex)
-                try op.writeNew("current-ready.json", data: storeEncode(ready))
+                try op.writeNew("current-ready.json", data: storeEncode(ready), syncFile: true, syncDirectory: true, verifyReadback: false)
             }
             try fire(.beforeCurrentExchange, hooks)
             let actual = try root.read("current.json")
@@ -495,7 +523,7 @@ package actor NativeWorkspaceStore {
             }
             guard let now = try root.read("current.json"), now.guardValue.digest == ready.digest,
                   now.guardValue.identity.sameObject(ready.stagedGuard.identity) else { throw NativeStoreFailure.recoveryRequired("current changed after exchange") }
-            try op.writeNew("current-confirmed.json", data: storeEncode(StoreConfirmation(guardValue: now.guardValue, displaced: displaced)))
+            try op.writeNew("current-confirmed.json", data: storeEncode(StoreConfirmation(guardValue: now.guardValue, displaced: displaced)), syncFile: false, syncDirectory: false, verifyReadback: false)
         }
         try fire(.currentConfirmed, hooks)
         let confirmation = try storeDecode(StoreConfirmation.self, required(op, "current-confirmed.json").data)
@@ -515,7 +543,10 @@ package actor NativeWorkspaceStore {
         let receipt = NativeSaveReceipt(operationID: request.operationID, fingerprint: record.fingerprint,
             documentID: request.metadata.documentID, internalCommit: internalPart, workCopySync: workPart)
         try publishSyncProof(workPart, revision: candidate, operationID: request.operationID)
-        try op.writeNew("result.json", data: storeEncode(receipt)); try fire(.resultWritten, hooks)
+        try op.writeNew("result.json", data: storeEncode(receipt), syncFile: true, syncDirectory: true, verifyReadback: false); try fire(.resultWritten, hooks)
+        if receipt.status == .saveComplete {
+            try? pruneRetention(head: candidate, headOperationID: request.operationID)
+        }
         return .init(receipt: receipt, currentView: try view(cancellation: nil), historicalRetry: false)
     }
     private func finishUnchanged(_ request: NativeStoreSaveRequest, record: StoreRequestRecord, op: StoreDirectory,
@@ -529,7 +560,10 @@ package actor NativeWorkspaceStore {
         try publishSyncProof(part, revision: candidate, operationID: request.operationID)
         let receipt = NativeSaveReceipt(operationID: request.operationID, fingerprint: record.fingerprint,
             documentID: request.metadata.documentID, internalCommit: internalReceipt(candidate, state: .unchanged), workCopySync: part)
-        try op.writeNew("result.json", data: storeEncode(receipt)); try fire(.resultWritten, hooks)
+        try op.writeNew("result.json", data: storeEncode(receipt), syncFile: true, syncDirectory: true, verifyReadback: false); try fire(.resultWritten, hooks)
+        if receipt.status == .saveComplete {
+            try? pruneRetention(head: candidate, headOperationID: request.operationID)
+        }
         return .init(receipt: receipt, currentView: try view(cancellation: nil), historicalRetry: false)
     }
     private func publishSyncProof(_ part: NativeWorkSyncReceipt, revision: NativeStoreRevision, operationID: UUID) throws {
@@ -538,7 +572,7 @@ package actor NativeWorkspaceStore {
         let dir = try syncProofs.directory(revision.id.uuidString, create: true)
         let proof = StoreSyncProof(revisionID: revision.id, commitDigest: revision.commitDigest,
             sourceDigest: revision.source.digest.hex, operationID: operationID, observed: observed)
-        try ensure(dir, operationID.uuidString + ".json", storeEncode(proof), nil)
+        try ensure(dir, operationID.uuidString + ".json", storeEncode(proof), nil, syncFile: true, syncDirectory: false)
         try syncProofs.sync()
     }
     private func syncWork(_ request: NativeStoreSaveRequest, op: StoreDirectory, candidate: NativeStoreRevision,
@@ -559,7 +593,7 @@ package actor NativeWorkspaceStore {
         let observed = try work.read("config.jsonc", budget: policy.maximumSourceBytes, cancellation: cancellation)
         if observed?.guardValue == expected, observed?.data == candidate.source.bytes {
             let part = NativeWorkSyncReceipt(state: .unchanged, observed: observed?.guardValue, conflictID: nil, detail: nil)
-            try op.writeNew("work-confirmed.json", data: storeEncode(part)); try fire(.workConfirmed, hooks)
+            try op.writeNew("work-confirmed.json", data: storeEncode(part), syncFile: false, syncDirectory: false, verifyReadback: false); try fire(.workConfirmed, hooks)
             return part
         }
         let ready: StoreSwapReady
@@ -569,9 +603,9 @@ package actor NativeWorkspaceStore {
                 return try workConflict(request, op: op, view: view(cancellation: cancellation), reason: "lateWorkEdit")
             }
             let name = "config.swap." + request.operationID.uuidString + ".jsonc"
-            let staged = try work.writeNew(name, data: candidate.source.bytes, immutable: false, cancellation: cancellation)
+            let staged = try work.writeNew(name, data: candidate.source.bytes, immutable: false, syncFile: true, syncDirectory: false, verifyReadback: false, cancellation: cancellation)
             ready = .init(stagedName: name, stagedGuard: staged, expected: expected, digest: candidate.source.digest.hex)
-            try op.writeNew("work-ready.json", data: storeEncode(ready))
+            try op.writeNew("work-ready.json", data: storeEncode(ready), syncFile: false, syncDirectory: true, verifyReadback: false)
         }
         try fire(.beforeWorkExchange, hooks)
         let actual = try work.read("config.jsonc")
@@ -594,7 +628,7 @@ package actor NativeWorkspaceStore {
             return try workConflict(request, op: op, view: view(cancellation: cancellation), reason: "workChangedAfterExchange")
         }
         let part = NativeWorkSyncReceipt(state: .synchronized, observed: now.guardValue, conflictID: nil, detail: nil)
-        try op.writeNew("work-confirmed.json", data: storeEncode(part)); try fire(.workConfirmed, hooks)
+        try op.writeNew("work-confirmed.json", data: storeEncode(part), syncFile: false, syncDirectory: false, verifyReadback: false); try fire(.workConfirmed, hooks)
         return part
     }
     private func view(cancellation: NativeCancellation?) throws -> NativeStoreView {
@@ -709,18 +743,145 @@ package actor NativeWorkspaceStore {
         return .init(id: id, revision: commit.revision, sourceRevisionID: commit.sourceRevisionID,
             source: .init(source.data), metadata: metadata, metadataBytes: meta.data, commitDigest: file.guardValue.digest)
     }
+    private func readHistoryFloor() throws -> StoreHistoryFloor? {
+        guard let raw = try root.read("history-floor.json") else { return nil }
+        let floor: StoreHistoryFloor
+        do {
+            floor = try storeDecode(StoreHistoryFloor.self, raw.data)
+        } catch {
+            throw NativeStoreFailure.integrityFailure("history floor")
+        }
+        guard floor.format == 1 else {
+            throw NativeStoreFailure.integrityFailure("history floor")
+        }
+        return floor
+    }
     private func verifyHistory(_ starting: StoreCommit, cancellation: NativeCancellation?) throws {
+        let floor = try readHistoryFloor()
         var current = starting, seen: Set<UUID> = [starting.revisionID]
-        while let parent = current.parentRevisionID {
+        var currentDigest = try required(revisions.directory(starting.revisionID.uuidString), "commit.json").guardValue.digest
+        while true {
+            if let floor, current.revisionID == floor.floorRevisionID {
+                guard current.documentID == floor.documentID,
+                      current.revision == floor.floorRevision,
+                      currentDigest == floor.floorCommitDigest else {
+                    throw NativeStoreFailure.integrityFailure("history floor")
+                }
+                return
+            }
+            guard let parent = current.parentRevisionID else { break }
             try storeCheckpoint(cancellation)
             guard seen.insert(parent).inserted, let digest = current.parentCommitDigest else { throw NativeStoreFailure.integrityFailure("history cycle") }
             let revision = try loadRevision(parent, expectedCommit: digest, cancellation: cancellation)
             guard revision.revision + 1 == current.revision, revision.metadata.draft.documentID == current.documentID else {
                 throw NativeStoreFailure.integrityFailure("history chain")
             }
-            current = try storeDecode(StoreCommit.self, required(revisions.directory(parent.uuidString), "commit.json").data)
+            let parentCommitFile = try required(revisions.directory(parent.uuidString), "commit.json")
+            current = try storeDecode(StoreCommit.self, parentCommitFile.data)
+            currentDigest = parentCommitFile.guardValue.digest
+        }
+        if floor != nil {
+            throw NativeStoreFailure.integrityFailure("history floor")
         }
         guard current.parentCommitDigest == nil, current.revision == 1 else { throw NativeStoreFailure.integrityFailure("history origin") }
+    }
+    private func pruneRetention(head: NativeStoreRevision, headOperationID: UUID) throws {
+        let existingFloorFile = try root.read("history-floor.json")
+        let existingFloor = try readHistoryFloor()
+        var chain: [(commit: StoreCommit, commitDigest: String)] = []
+        var cursorID: UUID? = head.id
+        while let revID = cursorID {
+            let revDir = try revisions.directory(revID.uuidString)
+            let commitFile = try required(revDir, "commit.json")
+            let commit = try storeDecode(StoreCommit.self, commitFile.data)
+            chain.append((commit: commit, commitDigest: commitFile.guardValue.digest))
+            if let existingFloor, commit.revisionID == existingFloor.floorRevisionID { break }
+            cursorID = commit.parentRevisionID
+        }
+
+        var keptRevisions = Set<UUID>()
+        var keptOperationIDs = Set<UUID>([headOperationID])
+
+        let retainedWindow = Array(chain.prefix(policy.maxRetainedRevisions))
+        for item in retainedWindow {
+            keptRevisions.insert(item.commit.revisionID)
+            keptRevisions.insert(item.commit.sourceRevisionID)
+            keptOperationIDs.insert(item.commit.operationID)
+            if let commonBaseID = item.commit.commonBaseID {
+                keptRevisions.insert(commonBaseID)
+            }
+        }
+        // Keep transitive sourceRevisionID references for any kept revision.
+        var pendingSourceCheck = Array(keptRevisions)
+        while let checkID = pendingSourceCheck.popLast() {
+            if let revDir = try? revisions.directory(checkID.uuidString),
+               let commitRaw = try? revDir.read("commit.json"),
+               let commit = try? storeDecode(StoreCommit.self, commitRaw.data) {
+                keptOperationIDs.insert(commit.operationID)
+                if keptRevisions.insert(commit.sourceRevisionID).inserted {
+                    pendingSourceCheck.append(commit.sourceRevisionID)
+                }
+            }
+        }
+
+        if chain.count > policy.maxRetainedRevisions, let floorNode = retainedWindow.last {
+            let newFloor = StoreHistoryFloor(
+                format: 1,
+                documentID: floorNode.commit.documentID,
+                floorRevisionID: floorNode.commit.revisionID,
+                floorRevision: floorNode.commit.revision,
+                floorCommitDigest: floorNode.commitDigest
+            )
+            if existingFloor != newFloor {
+                let stageName = "history-floor.swap.\(headOperationID.uuidString).json"
+                let floorData = try storeEncode(newFloor)
+                _ = try root.writeNew(stageName, data: floorData, syncFile: true, syncDirectory: false, verifyReadback: false)
+                let exchanged = try root.exchange(stageName, "history-floor.json", expected: existingFloorFile?.guardValue)
+                guard exchanged.matches else {
+                    try? root.removeIfPresent(stageName)
+                    return
+                }
+                try? root.removeIfPresent(stageName)
+            }
+            for revName in try revisions.names() {
+                guard let revUUID = UUID(uuidString: revName), !keptRevisions.contains(revUUID) else { continue }
+                try? revisions.removeSubdirectoryRecursive(revName)
+                try? syncProofs.removeSubdirectoryRecursive(revName)
+            }
+        }
+
+        // Prune completed operations beyond policy.maxRetainedOperations while preserving active/incomplete ops and kept revision ops.
+        let opNames = try operations.names()
+        var completedOps: [(name: String, uuid: UUID, mtime: Double)] = []
+        for opName in opNames {
+            guard let opUUID = UUID(uuidString: opName), !keptOperationIDs.contains(opUUID) else { continue }
+            guard let opDir = try? operations.directory(opName),
+                  let resFile = try? opDir.read("result.json") else { continue }
+            let mtime = Double(resFile.guardValue.identity.modifiedSeconds) + Double(resFile.guardValue.identity.modifiedNanoseconds) / 1_000_000_000.0
+            completedOps.append((name: opName, uuid: opUUID, mtime: mtime))
+        }
+        completedOps.sort { $0.mtime > $1.mtime }
+        let keptOpSlots = max(0, policy.maxRetainedOperations - keptOperationIDs.count)
+        let opsToPrune = completedOps.dropFirst(keptOpSlots)
+        for item in opsToPrune {
+            try? operations.removeSubdirectoryRecursive(item.name)
+            try? root.removeIfPresent("current.swap.\(item.name).json")
+            try? work.removeIfPresent("config.swap.\(item.name).jsonc")
+        }
+        // Also clean stale displaced swap files belonging to already-pruned operations.
+        let liveOpNames = Set((try? operations.names()) ?? [])
+        for name in (try? root.names()) ?? [] where name.hasPrefix("current.swap.") && name.hasSuffix(".json") {
+            let opIDStr = String(name.dropFirst("current.swap.".count).dropLast(".json".count))
+            if opIDStr != headOperationID.uuidString && !liveOpNames.contains(opIDStr) {
+                try? root.removeIfPresent(name)
+            }
+        }
+        for name in (try? work.names()) ?? [] where name.hasPrefix("config.swap.") && name.hasSuffix(".jsonc") {
+            let opIDStr = String(name.dropFirst("config.swap.".count).dropLast(".jsonc".count))
+            if opIDStr != headOperationID.uuidString && !liveOpNames.contains(opIDStr) {
+                try? work.removeIfPresent(name)
+            }
+        }
     }
     private func conflictResult(_ request: NativeStoreSaveRequest, record: StoreRequestRecord, op: StoreDirectory,
                                 before: NativeStoreView, reason: String, committed: NativeStoreRevision?) throws -> NativeSaveResult {
@@ -806,10 +967,27 @@ package actor NativeWorkspaceStore {
         .init(state: state, revisionID: r.id, revision: r.revision, sourceDigest: r.source.digest.hex,
             metadataDigest: NativeDigest.hash(r.metadataBytes).hex, assetBaseDigest: r.metadata.assetBaseDigest)
     }
-    private func ensure(_ directory: StoreDirectory, _ name: String, _ bytes: Data, _ cancellation: NativeCancellation?) throws {
+    private func ensure(
+        _ directory: StoreDirectory,
+        _ name: String,
+        _ bytes: Data,
+        _ cancellation: NativeCancellation?,
+        syncFile: Bool = false,
+        syncDirectory: Bool = false
+    ) throws {
         if let existing = try directory.read(name, cancellation: cancellation) {
             guard existing.data == bytes else { throw NativeStoreFailure.integrityFailure("staged input changed \(name)") }
-        } else { try directory.writeNew(name, data: bytes, cancellation: cancellation) }
+        } else {
+            try directory.writeNew(
+                name,
+                data: bytes,
+                syncFile: syncFile,
+                syncDirectory: syncDirectory,
+                verifyReadback: false,
+                skipAttachCheck: true,
+                cancellation: cancellation
+            )
+        }
     }
     private func required(_ directory: StoreDirectory, _ name: String, cancellation: NativeCancellation? = nil, budget: Int? = nil) throws -> StoreFile {
         guard let file = try directory.read(name, budget: budget, cancellation: cancellation) else { throw NativeStoreFailure.integrityFailure("missing \(name)") }

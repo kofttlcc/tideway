@@ -16,7 +16,11 @@ let package = Package(
         .target(name: "NativeListenerBridge", publicHeadersPath: "include"),
         .target(name: "NativeRouteBridge", publicHeadersPath: "include"),
         .target(name: "TidewayDaemonCore", dependencies: ["ProcessIdentityBridge"]),
-        .target(name: "XiliuCore", dependencies: ["TidewayDaemonCore", "CurlBridge", "ProcessIdentityBridge"]),
+        .target(
+            name: "XiliuCore",
+            dependencies: ["TidewayDaemonCore", "CurlBridge", "ProcessIdentityBridge"],
+            linkerSettings: [.linkedLibrary("sqlite3")]
+        ),
         .target(name: "XiliuNativeDocument"),
         .target(
             name: "TidewayTUNCore",

@@ -64,6 +64,24 @@ final class TidewayTelemetryStore: ObservableObject, CustomReflectable, CustomDe
         }
     }
 
+    func updateTotals(
+        windowUp: UInt64,
+        windowDown: UInt64,
+        sessionUp: UInt64,
+        sessionDown: UInt64
+    ) {
+        if totalUpBytes != windowUp { totalUpBytes = windowUp }
+        if totalDownBytes != windowDown { totalDownBytes = windowDown }
+        if sessionTotalUpBytes != sessionUp { sessionTotalUpBytes = sessionUp }
+        if sessionTotalDownBytes != sessionDown { sessionTotalDownBytes = sessionDown }
+    }
+
+    func updateStatsSnapshot(_ windowSnapshot: TidewayTrafficStatsSnapshot) {
+        statsSnapshot = windowSnapshot
+        if totalUpBytes != windowSnapshot.totalUploadBytes { totalUpBytes = windowSnapshot.totalUploadBytes }
+        if totalDownBytes != windowSnapshot.totalDownloadBytes { totalDownBytes = windowSnapshot.totalDownloadBytes }
+    }
+
     func updateStats(
         windowSnapshot: TidewayTrafficStatsSnapshot,
         sessionUp: UInt64,

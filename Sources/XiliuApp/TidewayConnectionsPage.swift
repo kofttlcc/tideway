@@ -721,7 +721,10 @@ private struct TidewayConnectionsObserverView: View {
     // MARK: - Tideway-Style Multi-Dimensional Stats View
 
     private var currentStatsSnapshot: TidewayTrafficStatsSnapshot {
-        tideway.statsSnapshot(for: tideway.selectedStatsWindow, filter: tideway.connectionsFilter)
+        if tideway.connectionsFilter.isEmpty && tideway.statsSnapshot.window == tideway.selectedStatsWindow {
+            return tideway.statsSnapshot
+        }
+        return tideway.statsSnapshot(for: tideway.selectedStatsWindow, filter: tideway.connectionsFilter)
     }
 
     private var statsDashboardView: some View {

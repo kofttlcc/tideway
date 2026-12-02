@@ -103,8 +103,19 @@ final class StoreDirectory: @unchecked Sendable {
         return .init(data: bytes, guardValue: .init(identity: .init(after), digest: NativeDigest.hash(bytes).hex))
     }
     @discardableResult
-    func writeNew(_ name: String, data: Data, immutable: Bool = true, cancellation: NativeCancellation? = nil) throws -> NativeFileGuard {
-        try component(name); try checkAttached(); try storeCheckpoint(cancellation)
+    func writeNew(
+        _ name: String,
+        data: Data,
+        immutable: Bool = true,
+        syncFile: Bool = true,
+        syncDirectory: Bool = true,
+        verifyReadback: Bool = true,
+        skipAttachCheck: Bool = false,
+        cancellation: NativeCancellation? = nil
+    ) throws -> NativeFileGuard {
+        try component(name)
+        if !skipAttachCheck { try checkAttached() }
+        try storeCheckpoint(cancellation)
         let d = openat(fd, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard d >= 0 else { throw NativeStoreFailure.io("create \(name)", errno) }
         defer { close(d) }
@@ -119,12 +130,63 @@ final class StoreDirectory: @unchecked Sendable {
             }
         }
         if immutable, fchmod(d, 0o400) != 0 { throw NativeStoreFailure.io("chmod \(name)", errno) }
-        guard fsync(d) == 0 else { throw NativeStoreFailure.io("fsync \(name)", errno) }
-        try sync()
-        guard let captured = try read(name), captured.data == data else { throw NativeStoreFailure.changedFile(name) }
-        return captured.guardValue
+        if syncFile {
+            guard fsync(d) == 0 else { throw NativeStoreFailure.io("fsync \(name)", errno) }
+        }
+        if syncDirectory {
+            try sync()
+        }
+        if verifyReadback {
+            guard let captured = try read(name), captured.data == data else { throw NativeStoreFailure.changedFile(name) }
+            return captured.guardValue
+        }
+        var st = stat()
+        guard fstat(d, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_size == Int64(data.count) else {
+            throw NativeStoreFailure.io("fstat \(name)", errno)
+        }
+        return NativeFileGuard(identity: .init(st), digest: NativeDigest.hash(data).hex)
     }
     func sync() throws { guard fsync(fd) == 0 else { throw NativeStoreFailure.io("fsync directory", errno) } }
+    func removeIfPresent(_ name: String) throws {
+        try component(name); try checkAttached()
+        var st = stat()
+        if fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0 {
+            if errno == ENOENT { return }
+            throw NativeStoreFailure.io("stat \(name)", errno)
+        }
+        guard st.st_mode & S_IFMT == S_IFREG else { return }
+        _ = fchmodat(fd, name, 0o600, AT_SYMLINK_NOFOLLOW)
+        if unlinkat(fd, name, 0) != 0, errno != ENOENT {
+            throw NativeStoreFailure.io("unlink \(name)", errno)
+        }
+    }
+    func removeSubdirectoryRecursive(_ name: String) throws {
+        try component(name); try checkAttached()
+        let childFD = openat(fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard childFD >= 0 else {
+            if errno == ENOENT { return }
+            throw NativeStoreFailure.io("open prune dir \(name)", errno)
+        }
+        let child = try StoreDirectory(fd: childFD, path: path + "/" + name)
+        for entry in try child.names() {
+            var st = stat()
+            if fstatat(child.fd, entry, &st, AT_SYMLINK_NOFOLLOW) != 0 {
+                if errno == ENOENT { continue }
+                throw NativeStoreFailure.io("stat \(entry)", errno)
+            }
+            if st.st_mode & S_IFMT == S_IFDIR {
+                try child.removeSubdirectoryRecursive(entry)
+            } else {
+                _ = fchmodat(child.fd, entry, 0o600, AT_SYMLINK_NOFOLLOW)
+                if unlinkat(child.fd, entry, 0) != 0, errno != ENOENT {
+                    throw NativeStoreFailure.io("unlink \(entry)", errno)
+                }
+            }
+        }
+        if unlinkat(fd, name, AT_REMOVEDIR) != 0, errno != ENOENT {
+            throw NativeStoreFailure.io("rmdir \(name)", errno)
+        }
+    }
     func names() throws -> [String] {
         try checkAttached()
         let names = try FileManager.default.contentsOfDirectory(atPath: path)

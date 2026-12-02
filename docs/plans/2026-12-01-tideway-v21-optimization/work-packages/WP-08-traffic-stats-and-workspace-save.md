@@ -8,7 +8,7 @@
 | **下游依賴（Downstream）** | `WP-14` |
 | **工作分支（Branch）** | `feat/tideway-v21-upgrade` |
 | **標準提交訊息（Commit Message）** | `perf(storage): offload traffic stats to sqlite wal, compact workspace save, debounce fakeip` |
-| **目前狀態（Status）** | `PENDING` |
+| **目前狀態（Status）** | `DONE_REMOTE` |
 
 ---
 

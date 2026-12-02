@@ -1,5 +1,7 @@
 import Foundation
 import Darwin
+import CryptoKit
+import SQLite3
 
 // MARK: - Public Enums & Value Models (F15, F16, F17)
 
@@ -494,6 +496,25 @@ public struct TidewayTrafficStatsSnapshot: Equatable, Sendable {
     }
 }
 
+public struct TidewayTrafficTotals: Equatable, Sendable {
+    public let uploadBytes: UInt64
+    public let downloadBytes: UInt64
+    public let connectionCount: Int
+
+    public var totalBytes: UInt64 {
+        let (sum, overflow) = uploadBytes.addingReportingOverflow(downloadBytes)
+        return overflow ? UInt64.max : sum
+    }
+
+    public init(uploadBytes: UInt64, downloadBytes: UInt64, connectionCount: Int) {
+        self.uploadBytes = uploadBytes
+        self.downloadBytes = downloadBytes
+        self.connectionCount = connectionCount
+    }
+
+    public static let zero = TidewayTrafficTotals(uploadBytes: 0, downloadBytes: 0, connectionCount: 0)
+}
+
 // MARK: - Canonical 5-Dimension Normalization
 
 public struct TidewayTrafficNormalizedDimensions: Equatable, Hashable, Sendable {
@@ -951,7 +972,7 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
     public static let currentSchemaVersion = 1
     public static let maxDailyBucketRetentionDays = 65
 
-    private struct TupleKey: Codable, Hashable, Sendable {
+    fileprivate struct TupleKey: Codable, Hashable, Sendable {
         var processKey: String
         var hostKey: String
         var ruleKey: String
@@ -1012,14 +1033,14 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
         }
     }
 
-    private struct TupleAccumulator: Codable, Equatable, Sendable {
+    fileprivate struct TupleAccumulator: Codable, Equatable, Sendable {
         var key: TupleKey
         var uploadBytes: UInt64
         var downloadBytes: UInt64
         var connectionCount: Int
     }
 
-    private struct ProcessMeta: Codable, Equatable, Sendable {
+    fileprivate struct ProcessMeta: Codable, Equatable, Sendable {
         var displayName: String
         var isSystemBoundary: Bool
         var processPath: String?
@@ -1028,17 +1049,17 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
         var appBundlePath: String?
     }
 
-    private struct PolicyMeta: Codable, Equatable, Sendable {
+    fileprivate struct PolicyMeta: Codable, Equatable, Sendable {
         var policyGroup: String?
         var chain: [String]
     }
 
-    private struct ProtocolMeta: Codable, Equatable, Sendable {
+    fileprivate struct ProtocolMeta: Codable, Equatable, Sendable {
         var l7Protocol: String?
         var inboundType: String?
     }
 
-    private struct PersistedBucket: Codable, Equatable, Sendable {
+    fileprivate struct PersistedBucket: Codable, Equatable, Sendable {
         var uploadBytes: UInt64 = 0
         var downloadBytes: UInt64 = 0
         var connectionCount: Int = 0
@@ -1103,6 +1124,12 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
             }
         }
 
+        mutating func accumulator(for key: TupleKey) -> TupleAccumulator? {
+            ensureIndexBuilt()
+            guard let idx = indexByKey[key], idx < tuples.count else { return nil }
+            return tuples[idx]
+        }
+
         mutating func merge(_ other: PersistedBucket) {
             uploadBytes = TidewayTrafficStatsStore.saturatingAdd(uploadBytes, other.uploadBytes)
             downloadBytes = TidewayTrafficStatsStore.saturatingAdd(downloadBytes, other.downloadBytes)
@@ -1134,7 +1161,7 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
         var watermarks: [String: ConnectionWatermark]?
     }
 
-    private struct ConnectionWatermark: Codable, Equatable, Sendable {
+    fileprivate struct ConnectionWatermark: Codable, Equatable, Sendable {
         var up: UInt64
         var down: UInt64
         var isClosed: Bool
@@ -1145,12 +1172,58 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
         var lastTouchedAt: Date
     }
 
+    fileprivate struct BucketHeaderRecord: Sendable {
+        let scope: String
+        let periodKey: String
+        let uploadBytes: UInt64
+        let downloadBytes: UInt64
+        let connectionCount: Int
+    }
+
+    fileprivate struct BucketTupleRecord: Sendable {
+        let scope: String
+        let periodKey: String
+        let tupleHash: String
+        let tupleJSON: Data
+        let uploadBytes: UInt64
+        let downloadBytes: UInt64
+        let connectionCount: Int
+    }
+
+    fileprivate struct DimensionMetaRecord: Sendable {
+        let kind: String
+        let dimKey: String
+        let payloadJSON: Data
+    }
+
+    fileprivate struct WatermarkRecord: Sendable {
+        let seenKey: String
+        let payloadJSON: Data
+        let isClosed: Bool
+        let lastTouched: Double
+    }
+
+    fileprivate struct PersistenceBatch: Sendable {
+        let isFullRewrite: Bool
+        let updatedAt: Date
+        let bucketHeaders: [BucketHeaderRecord]
+        let upsertedTuples: [BucketTupleRecord]
+        let removedDailyKeys: [String]
+        let replacedMonthlyScopes: [String]
+        let dimensionMeta: [DimensionMetaRecord]
+        let replaceWatermarks: Bool
+        let watermarks: [WatermarkRecord]
+    }
+
     public let dataRoot: URL
     public let persistenceURL: URL
+    public let sqliteURL: URL
     public let flushDebounceInterval: TimeInterval
 
     private let lock = NSLock()
+    private let syncSQLiteLock = NSLock()
     private let calendar: Calendar
+    private let persistenceActor: TidewayTrafficStatsPersistenceActor
 
     private var allTimeBucket = PersistedBucket()
     private var dailyBuckets: [String: PersistedBucket] = [:]
@@ -1163,6 +1236,16 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
     private var activeSessionIDs: Set<String> = []
     private var latestIngestedDate: Date?
     private var isDirty = false
+    private var needsFullRewrite = false
+    private var dirtyAllTimeTuples: Set<TupleKey> = []
+    private var dirtyDailyTuples: [String: Set<TupleKey>] = [:]
+    private var dirtyArchivedMonthlyKeys: Set<String> = []
+    private var removedDailyKeys: Set<String> = []
+    private var dirtyProcessMetaKeys: Set<String> = []
+    private var dirtyPolicyMetaKeys: Set<String> = []
+    private var dirtyProtocolMetaKeys: Set<String> = []
+    private var dirtyWatermarks = false
+    private var backgroundFlushInFlight = false
     private var lastPersistedAt: Date?
     private var _lastRecoveryWarning: String?
     private var needsDiskHydration = false
@@ -1182,9 +1265,17 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
         deferDiskLoad: Bool = false
     ) throws {
         self.dataRoot = dataRoot
-        self.persistenceURL = dataRoot.appendingPathComponent(fileName)
+        let jsonURL = dataRoot.appendingPathComponent(fileName)
+        self.persistenceURL = jsonURL
+        if fileName == TidewayTrafficStatsStore.defaultFileName {
+            self.sqliteURL = dataRoot.appendingPathComponent("tideway-traffic-stats-v2.sqlite")
+        } else {
+            let stem = jsonURL.deletingPathExtension().lastPathComponent
+            self.sqliteURL = dataRoot.appendingPathComponent("\(stem).sqlite")
+        }
         self.flushDebounceInterval = max(0, flushDebounceInterval)
         self.calendar = calendar
+        self.persistenceActor = TidewayTrafficStatsPersistenceActor(dataRoot: dataRoot, dbURL: self.sqliteURL)
 
         try Self.ensurePrivateDirectory(dataRoot)
         if deferDiskLoad {
@@ -1229,132 +1320,218 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
         at now: Date = Date(),
         flushImmediately: Bool = false
     ) throws -> Bool {
+        var syncBatch: PersistenceBatch?
+        var asyncBatch: PersistenceBatch?
+        let ingestedAnyDelta: Bool
+
         lock.lock()
-        defer { lock.unlock() }
-        try hydrateFromDiskLocked(at: now)
+        do {
+            try hydrateFromDiskLocked(at: now)
 
-        let cleanSessionID = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveSessionID = cleanSessionID.isEmpty ? "default" : cleanSessionID
-        activeSessionIDs.insert(effectiveSessionID)
+            let cleanSessionID = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let effectiveSessionID = cleanSessionID.isEmpty ? "default" : cleanSessionID
+            activeSessionIDs.insert(effectiveSessionID)
 
-        if let prevLatest = latestIngestedDate {
-            if now > prevLatest {
+            if let prevLatest = latestIngestedDate {
+                if now > prevLatest {
+                    latestIngestedDate = now
+                }
+            } else {
                 latestIngestedDate = now
             }
-        } else {
-            latestIngestedDate = now
-        }
 
-        let dayKey = dayKeyString(for: now)
-        let monthKey = monthKeyString(for: now)
-        var ingestedAnyDelta = false
-        var currentBatchSeenKeys: Set<String> = []
-        currentBatchSeenKeys.reserveCapacity(connections.count)
+            let dayKey = dayKeyString(for: now)
+            let monthKey = monthKeyString(for: now)
+            var didIngest = false
+            var currentBatchSeenKeys: Set<String> = []
+            currentBatchSeenKeys.reserveCapacity(connections.count)
 
-        for sample in connections {
-            let connID = sample.id.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !connID.isEmpty else { continue }
+            for sample in connections {
+                let connID = sample.id.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !connID.isEmpty else { continue }
 
-            let seenKey = "\(effectiveSessionID):\(connID)"
-            currentBatchSeenKeys.insert(seenKey)
-            let sampleClosed = (sample.closedAt != nil)
-            var watermark = lastSeen[seenKey] ?? ConnectionWatermark(
-                up: 0,
-                down: 0,
-                isClosed: sampleClosed,
-                countedSession: false,
-                countedAllTime: false,
-                countedDays: [],
-                countedMonths: [],
-                lastTouchedAt: now
-            )
+                let seenKey = "\(effectiveSessionID):\(connID)"
+                currentBatchSeenKeys.insert(seenKey)
+                let sampleClosed = (sample.closedAt != nil)
+                var watermark = lastSeen[seenKey] ?? ConnectionWatermark(
+                    up: 0,
+                    down: 0,
+                    isClosed: sampleClosed,
+                    countedSession: false,
+                    countedAllTime: false,
+                    countedDays: [],
+                    countedMonths: [],
+                    lastTouchedAt: now
+                )
 
-            let counterDecreased = sample.uploadBytes < watermark.up || sample.downloadBytes < watermark.down
-            let dUp: UInt64
-            let dDown: UInt64
-            // Handle counter decrease (e.g., core restarted reusing sessionID)
-            if counterDecreased {
-                dUp = sample.uploadBytes
-                dDown = sample.downloadBytes
-                watermark.countedSession = false
-                watermark.countedAllTime = false
-                watermark.countedDays.removeAll()
-                watermark.countedMonths.removeAll()
-            } else {
-                dUp = sample.uploadBytes - watermark.up
-                dDown = sample.downloadBytes - watermark.down
-            }
+                let counterDecreased = sample.uploadBytes < watermark.up || sample.downloadBytes < watermark.down
+                let dUp: UInt64
+                let dDown: UInt64
+                // Handle counter decrease (e.g., core restarted reusing sessionID)
+                if counterDecreased {
+                    dUp = sample.uploadBytes
+                    dDown = sample.downloadBytes
+                    watermark.countedSession = false
+                    watermark.countedAllTime = false
+                    watermark.countedDays.removeAll()
+                    watermark.countedMonths.removeAll()
+                } else {
+                    dUp = sample.uploadBytes - watermark.up
+                    dDown = sample.downloadBytes - watermark.down
+                }
 
-            watermark.up = sample.uploadBytes
-            watermark.down = sample.downloadBytes
-            watermark.isClosed = watermark.isClosed || sampleClosed
-            watermark.lastTouchedAt = now
+                watermark.up = sample.uploadBytes
+                watermark.down = sample.downloadBytes
+                watermark.isClosed = watermark.isClosed || sampleClosed
+                watermark.lastTouchedAt = now
 
-            guard dUp > 0 || dDown > 0 else {
+                guard dUp > 0 || dDown > 0 else {
+                    lastSeen[seenKey] = watermark
+                    continue
+                }
+
+                didIngest = true
+                let normalized = TidewayTrafficNormalizer.normalize(sample)
+                recordMetadata(normalized)
+
+                let tupleKey = TupleKey(
+                    processKey: normalized.processKey,
+                    hostKey: normalized.hostKey,
+                    ruleKey: normalized.ruleKey,
+                    policyKey: normalized.policyKey,
+                    protocolKey: normalized.protocolKey,
+                    policyGroup: normalized.policyGroup ?? "",
+                    l7Protocol: normalized.l7Protocol ?? "",
+                    policyChain: normalized.chain
+                )
+
+                let sessionConnDelta = watermark.countedSession ? 0 : 1
+                watermark.countedSession = true
+
+                let allTimeConnDelta = watermark.countedAllTime ? 0 : 1
+                watermark.countedAllTime = true
+
+                let dayConnDelta = watermark.countedDays.contains(dayKey) ? 0 : 1
+                watermark.countedDays.insert(dayKey)
+
+                _ = watermark.countedMonths.insert(monthKey)
+
                 lastSeen[seenKey] = watermark
-                continue
+
+                sessionBucket.add(key: tupleKey, dUp: dUp, dDown: dDown, connectionDelta: sessionConnDelta)
+                allTimeBucket.add(key: tupleKey, dUp: dUp, dDown: dDown, connectionDelta: allTimeConnDelta)
+                dailyBuckets[dayKey, default: PersistedBucket()].add(
+                    key: tupleKey,
+                    dUp: dUp,
+                    dDown: dDown,
+                    connectionDelta: dayConnDelta
+                )
+                dirtyAllTimeTuples.insert(tupleKey)
+                dirtyDailyTuples[dayKey, default: []].insert(tupleKey)
+                dirtyWatermarks = true
             }
 
-            ingestedAnyDelta = true
-            let normalized = TidewayTrafficNormalizer.normalize(sample)
-            recordMetadata(normalized)
+            if didIngest {
+                isDirty = true
+                pruneOldDailyBuckets(referenceDate: latestIngestedDate ?? now)
+            }
+            if lastSeen.count > Self.maxWatermarkCap {
+                pruneWatermarksIfNeeded(currentSessionID: effectiveSessionID, preservingKeys: currentBatchSeenKeys)
+                dirtyWatermarks = true
+            }
 
-            let tupleKey = TupleKey(
-                processKey: normalized.processKey,
-                hostKey: normalized.hostKey,
-                ruleKey: normalized.ruleKey,
-                policyKey: normalized.policyKey,
-                protocolKey: normalized.protocolKey,
-                policyGroup: normalized.policyGroup ?? "",
-                l7Protocol: normalized.l7Protocol ?? "",
-                policyChain: normalized.chain
-            )
-
-            let sessionConnDelta = watermark.countedSession ? 0 : 1
-            watermark.countedSession = true
-
-            let allTimeConnDelta = watermark.countedAllTime ? 0 : 1
-            watermark.countedAllTime = true
-
-            let dayConnDelta = watermark.countedDays.contains(dayKey) ? 0 : 1
-            watermark.countedDays.insert(dayKey)
-
-            _ = watermark.countedMonths.insert(monthKey)
-
-            lastSeen[seenKey] = watermark
-
-            sessionBucket.add(key: tupleKey, dUp: dUp, dDown: dDown, connectionDelta: sessionConnDelta)
-            allTimeBucket.add(key: tupleKey, dUp: dUp, dDown: dDown, connectionDelta: allTimeConnDelta)
-            dailyBuckets[dayKey, default: PersistedBucket()].add(
-                key: tupleKey,
-                dUp: dUp,
-                dDown: dDown,
-                connectionDelta: dayConnDelta
-            )
+            if flushImmediately {
+                let dbMissing = !FileManager.default.fileExists(atPath: sqliteURL.path)
+                syncBatch = try takePersistenceBatchLocked(at: now, forceFullRewrite: dbMissing)
+            } else if isDirty && shouldAutoFlush(at: now) && !backgroundFlushInFlight {
+                let dbMissing = !FileManager.default.fileExists(atPath: sqliteURL.path)
+                asyncBatch = try takePersistenceBatchLocked(at: now, forceFullRewrite: dbMissing)
+                backgroundFlushInFlight = true
+            }
+            ingestedAnyDelta = didIngest
+            lock.unlock()
+        } catch {
+            lock.unlock()
+            throw error
         }
 
-        if ingestedAnyDelta {
-            isDirty = true
-            pruneOldDailyBuckets(referenceDate: latestIngestedDate ?? now)
-        }
-        if lastSeen.count > Self.maxWatermarkCap {
-            pruneWatermarksIfNeeded(currentSessionID: effectiveSessionID, preservingKeys: currentBatchSeenKeys)
-        }
-
-        if flushImmediately || (isDirty && shouldAutoFlush(at: now)) {
-            try writeEnvelopeLocked(at: now)
+        if let syncBatch {
+            do {
+                try applySyncBatch(syncBatch)
+            } catch {
+                markPersistFailed()
+                throw error
+            }
+        } else if let asyncBatch {
+            let actor = persistenceActor
+            Task.detached(priority: .utility) { [weak self] in
+                do {
+                    try await actor.commit(asyncBatch)
+                    self?.clearBackgroundFlushFlag(succeeded: true)
+                } catch {
+                    self?.clearBackgroundFlushFlag(succeeded: false)
+                }
+            }
         }
 
         return ingestedAnyDelta
     }
 
     public func flush(at now: Date = Date()) throws {
+        var batch: PersistenceBatch?
         lock.lock()
-        defer { lock.unlock() }
-        if needsDiskHydration { return }
-        pruneOldDailyBuckets(referenceDate: latestIngestedDate ?? now)
-        if isDirty || !FileManager.default.fileExists(atPath: persistenceURL.path) {
-            try writeEnvelopeLocked(at: now)
+        do {
+            if needsDiskHydration {
+                lock.unlock()
+                return
+            }
+            pruneOldDailyBuckets(referenceDate: latestIngestedDate ?? now)
+            let dbMissing = !FileManager.default.fileExists(atPath: sqliteURL.path)
+            if isDirty || dbMissing {
+                batch = try takePersistenceBatchLocked(at: now, forceFullRewrite: dbMissing)
+            }
+            lock.unlock()
+        } catch {
+            lock.unlock()
+            throw error
+        }
+
+        if let batch {
+            do {
+                try applySyncBatch(batch)
+            } catch {
+                markPersistFailed()
+                throw error
+            }
+        }
+    }
+
+    public func flushAsync(at now: Date = Date()) async throws {
+        var batch: PersistenceBatch?
+        lock.lock()
+        do {
+            if needsDiskHydration {
+                lock.unlock()
+                return
+            }
+            pruneOldDailyBuckets(referenceDate: latestIngestedDate ?? now)
+            let dbMissing = !FileManager.default.fileExists(atPath: sqliteURL.path)
+            if isDirty || dbMissing {
+                batch = try takePersistenceBatchLocked(at: now, forceFullRewrite: dbMissing)
+            }
+            lock.unlock()
+        } catch {
+            lock.unlock()
+            throw error
+        }
+
+        if let batch {
+            do {
+                try await persistenceActor.commit(batch)
+            } catch {
+                markPersistFailed()
+                throw error
+            }
         }
     }
 
@@ -1363,51 +1540,126 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
         activeSessionID: String? = nil,
         at now: Date = Date()
     ) throws {
+        let batch: PersistenceBatch
         lock.lock()
-        defer { lock.unlock() }
-        needsDiskHydration = false
+        do {
+            needsDiskHydration = false
 
-        allTimeBucket = PersistedBucket()
-        dailyBuckets.removeAll()
-        archivedMonthlyBuckets.removeAll()
-        sessionBucket = PersistedBucket()
-        processMetadata.removeAll()
-        policyMetadata.removeAll()
-        protocolMetadata.removeAll()
-        lastSeen.removeAll()
-        activeSessionIDs.removeAll()
-        latestIngestedDate = now
+            allTimeBucket = PersistedBucket()
+            dailyBuckets.removeAll()
+            archivedMonthlyBuckets.removeAll()
+            sessionBucket = PersistedBucket()
+            processMetadata.removeAll()
+            policyMetadata.removeAll()
+            protocolMetadata.removeAll()
+            lastSeen.removeAll()
+            activeSessionIDs.removeAll()
+            latestIngestedDate = now
 
-        let targetSessionID: String
-        if let activeSessionID, !activeSessionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            targetSessionID = activeSessionID.trimmingCharacters(in: .whitespacesAndNewlines)
-        } else {
-            targetSessionID = "default"
-        }
-
-        if !activeConnections.isEmpty {
-            activeSessionIDs.insert(targetSessionID)
-            for sample in activeConnections {
-                let connID = sample.id.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !connID.isEmpty else { continue }
-                let key = "\(targetSessionID):\(connID)"
-                lastSeen[key] = ConnectionWatermark(
-                    up: sample.uploadBytes,
-                    down: sample.downloadBytes,
-                    isClosed: sample.closedAt != nil,
-                    countedSession: false,
-                    countedAllTime: false,
-                    countedDays: [],
-                    countedMonths: [],
-                    lastTouchedAt: now
-                )
+            let targetSessionID: String
+            if let activeSessionID, !activeSessionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                targetSessionID = activeSessionID.trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                targetSessionID = "default"
             }
+
+            if !activeConnections.isEmpty {
+                activeSessionIDs.insert(targetSessionID)
+                for sample in activeConnections {
+                    let connID = sample.id.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !connID.isEmpty else { continue }
+                    let key = "\(targetSessionID):\(connID)"
+                    lastSeen[key] = ConnectionWatermark(
+                        up: sample.uploadBytes,
+                        down: sample.downloadBytes,
+                        isClosed: sample.closedAt != nil,
+                        countedSession: false,
+                        countedAllTime: false,
+                        countedDays: [],
+                        countedMonths: [],
+                        lastTouchedAt: now
+                    )
+                }
+            }
+
+            isDirty = true
+            needsFullRewrite = true
+            batch = try takePersistenceBatchLocked(at: now, forceFullRewrite: true)
+            lock.unlock()
+        } catch {
+            lock.unlock()
+            throw error
         }
 
-        try writeEnvelopeLocked(at: now)
+        do {
+            try applySyncBatch(batch)
+        } catch {
+            markPersistFailed()
+            throw error
+        }
     }
 
-    // MARK: - Queries & Snapshots
+    // MARK: - O(1) Totals & Queries
+
+    public func sessionTotals() -> TidewayTrafficTotals {
+        lock.lock()
+        defer { lock.unlock() }
+        return TidewayTrafficTotals(
+            uploadBytes: sessionBucket.uploadBytes,
+            downloadBytes: sessionBucket.downloadBytes,
+            connectionCount: sessionBucket.connectionCount
+        )
+    }
+
+    public func quickTotals(window: TidewayTrafficTimeWindow, at now: Date = Date()) -> TidewayTrafficTotals {
+        lock.lock()
+        defer { lock.unlock() }
+        switch window {
+        case .session:
+            return TidewayTrafficTotals(
+                uploadBytes: sessionBucket.uploadBytes,
+                downloadBytes: sessionBucket.downloadBytes,
+                connectionCount: sessionBucket.connectionCount
+            )
+        case .today:
+            let key = dayKeyString(for: now)
+            guard let bucket = dailyBuckets[key] else { return .zero }
+            return TidewayTrafficTotals(
+                uploadBytes: bucket.uploadBytes,
+                downloadBytes: bucket.downloadBytes,
+                connectionCount: bucket.connectionCount
+            )
+        case .thisMonth:
+            return monthTotalsLocked(monthKeyString(for: now))
+        case .lastMonth:
+            let lastMonthDate = calendar.date(byAdding: .month, value: -1, to: startOfMonth(for: now)) ?? now
+            return monthTotalsLocked(monthKeyString(for: lastMonthDate))
+        case .cumulative:
+            return TidewayTrafficTotals(
+                uploadBytes: allTimeBucket.uploadBytes,
+                downloadBytes: allTimeBucket.downloadBytes,
+                connectionCount: allTimeBucket.connectionCount
+            )
+        }
+    }
+
+    private func monthTotalsLocked(_ monthPrefix: String) -> TidewayTrafficTotals {
+        var up: UInt64 = 0
+        var down: UInt64 = 0
+        var conns = 0
+        if let archived = archivedMonthlyBuckets[monthPrefix] {
+            up = Self.saturatingAdd(up, archived.uploadBytes)
+            down = Self.saturatingAdd(down, archived.downloadBytes)
+            conns += archived.connectionCount
+        }
+        let dayPrefix = monthPrefix + "-"
+        for (dayKey, bucket) in dailyBuckets where dayKey.hasPrefix(dayPrefix) {
+            up = Self.saturatingAdd(up, bucket.uploadBytes)
+            down = Self.saturatingAdd(down, bucket.downloadBytes)
+            conns += bucket.connectionCount
+        }
+        return TidewayTrafficTotals(uploadBytes: up, downloadBytes: down, connectionCount: conns)
+    }
 
     public func snapshot(
         window: TidewayTrafficTimeWindow? = nil,
@@ -1597,7 +1849,7 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
         return overflow ? UInt64.max : sum
     }
 
-    private static func ensurePrivateDirectory(_ dir: URL) throws {
+    fileprivate static func ensurePrivateDirectory(_ dir: URL) throws {
         var st = stat()
         if lstat(dir.path, &st) != 0 {
             try FileManager.default.createDirectory(
@@ -1610,33 +1862,96 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
     }
 
     private func loadFromDisk(at now: Date) throws {
-        guard let bytes = try DataRootSelection.optionalData(persistenceURL) else {
-            return
-        }
-        do {
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            let envelope = try decoder.decode(PersistedEnvelope.self, from: bytes)
-            guard envelope.schemaVersion == Self.currentSchemaVersion else {
-                throw XiliuError.unsupported("不支援的流量統計格式版本：\(envelope.schemaVersion)")
+        let hasV1JSON = FileManager.default.fileExists(atPath: persistenceURL.path)
+        let hasSQLite = FileManager.default.fileExists(atPath: sqliteURL.path)
+
+        if hasV1JSON {
+            if let bytes = try DataRootSelection.optionalData(persistenceURL) {
+                do {
+                    let decoder = JSONDecoder()
+                    decoder.dateDecodingStrategy = .iso8601
+                    let envelope = try decoder.decode(PersistedEnvelope.self, from: bytes)
+                    guard envelope.schemaVersion == Self.currentSchemaVersion else {
+                        throw XiliuError.unsupported("不支援的流量統計格式版本：\(envelope.schemaVersion)")
+                    }
+                    self.allTimeBucket = envelope.allTime
+                    self.dailyBuckets = envelope.dailyBuckets
+                    self.archivedMonthlyBuckets = envelope.archivedMonthlyBuckets
+                    self.processMetadata = envelope.processMetadata
+                    self.policyMetadata = envelope.policyMetadata
+                    self.protocolMetadata = envelope.protocolMetadata
+                    var restoredWatermarks = envelope.watermarks ?? [:]
+                    for key in restoredWatermarks.keys {
+                        restoredWatermarks[key]?.countedSession = false
+                    }
+                    self.lastSeen = restoredWatermarks
+                    self.lastPersistedAt = envelope.updatedAt
+                    self._lastRecoveryWarning = nil
+
+                    let migrationBatch = try takePersistenceBatchLocked(at: envelope.updatedAt, forceFullRewrite: true)
+                    try applySyncBatch(migrationBatch)
+                    migrateLegacyV1JSONFile()
+                    return
+                } catch {
+                    quarantineCorruptFile(at: now)
+                    resetInMemoryState()
+                    _lastRecoveryWarning = "偵測到流量統計檔案損毀或格式不符，已備份原檔案並初始化空白統計紀錄。"
+                    return
+                }
             }
-            self.allTimeBucket = envelope.allTime
-            self.dailyBuckets = envelope.dailyBuckets
-            self.archivedMonthlyBuckets = envelope.archivedMonthlyBuckets
-            self.processMetadata = envelope.processMetadata
-            self.policyMetadata = envelope.policyMetadata
-            self.protocolMetadata = envelope.protocolMetadata
-            var restoredWatermarks = envelope.watermarks ?? [:]
+        }
+
+        guard hasSQLite else { return }
+        do {
+            let loaded = try TidewayTrafficStatsSQLiteBridge.loadAll(from: sqliteURL)
+            self.allTimeBucket = loaded.allTime
+            self.dailyBuckets = loaded.dailyBuckets
+            self.archivedMonthlyBuckets = loaded.archivedMonthlyBuckets
+            self.processMetadata = loaded.processMetadata
+            self.policyMetadata = loaded.policyMetadata
+            self.protocolMetadata = loaded.protocolMetadata
+            var restoredWatermarks = loaded.watermarks
             for key in restoredWatermarks.keys {
                 restoredWatermarks[key]?.countedSession = false
             }
             self.lastSeen = restoredWatermarks
-            self.lastPersistedAt = envelope.updatedAt
+            self.lastPersistedAt = loaded.updatedAt
             self._lastRecoveryWarning = nil
         } catch {
-            quarantineCorruptFile(at: now)
+            quarantineCorruptSQLiteFiles(at: now)
             resetInMemoryState()
-            _lastRecoveryWarning = "偵測到流量統計檔案損毀或格式不符，已備份原檔案並初始化空白統計紀錄。"
+            _lastRecoveryWarning = "偵測到流量統計資料庫損毀或格式不符，已備份原檔案並初始化空白統計紀錄。"
+        }
+    }
+
+    private func migrateLegacyV1JSONFile() {
+        let migratedURL = dataRoot.appendingPathComponent(persistenceURL.lastPathComponent + ".migrated")
+        do {
+            if FileManager.default.fileExists(atPath: migratedURL.path) {
+                try FileManager.default.removeItem(at: migratedURL)
+            }
+            try FileManager.default.moveItem(at: persistenceURL, to: migratedURL)
+        } catch {
+            // Best-effort rename; migrated SQLite DB already holds authoritative state.
+        }
+    }
+
+    private func quarantineCorruptSQLiteFiles(at now: Date) {
+        let baseName = sqliteURL.deletingPathExtension().lastPathComponent
+        let stamp = Int64((now.timeIntervalSince1970 * 1000.0).rounded())
+        let suffixes = ["", "-wal", "-shm"]
+        for suffix in suffixes {
+            let src = URL(fileURLWithPath: sqliteURL.path + suffix)
+            guard FileManager.default.fileExists(atPath: src.path) else { continue }
+            let dst = dataRoot.appendingPathComponent("\(baseName).corrupt-\(stamp).sqlite\(suffix)")
+            do {
+                if FileManager.default.fileExists(atPath: dst.path) {
+                    try FileManager.default.removeItem(at: dst)
+                }
+                try FileManager.default.moveItem(at: src, to: dst)
+            } catch {
+                // Best-effort quarantine
+            }
         }
     }
 
@@ -1669,7 +1984,215 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
         lastSeen.removeAll()
         activeSessionIDs.removeAll()
         isDirty = false
+        needsFullRewrite = false
+        clearDirtySetsLocked()
         lastPersistedAt = nil
+    }
+
+    private func clearDirtySetsLocked() {
+        dirtyAllTimeTuples.removeAll(keepingCapacity: true)
+        dirtyDailyTuples.removeAll(keepingCapacity: true)
+        dirtyArchivedMonthlyKeys.removeAll(keepingCapacity: true)
+        removedDailyKeys.removeAll(keepingCapacity: true)
+        dirtyProcessMetaKeys.removeAll(keepingCapacity: true)
+        dirtyPolicyMetaKeys.removeAll(keepingCapacity: true)
+        dirtyProtocolMetaKeys.removeAll(keepingCapacity: true)
+        dirtyWatermarks = false
+    }
+
+    private func markPersistFailed() {
+        lock.lock()
+        isDirty = true
+        needsFullRewrite = true
+        lock.unlock()
+    }
+
+    private func clearBackgroundFlushFlag(succeeded: Bool) {
+        lock.lock()
+        backgroundFlushInFlight = false
+        if !succeeded {
+            isDirty = true
+            needsFullRewrite = true
+        }
+        lock.unlock()
+    }
+
+    private func applySyncBatch(_ batch: PersistenceBatch) throws {
+        syncSQLiteLock.lock()
+        defer { syncSQLiteLock.unlock() }
+        try Self.ensurePrivateDirectory(dataRoot)
+        let db = try TidewayTrafficStatsSQLiteBridge.openDatabase(at: sqliteURL)
+        defer { sqlite3_close_v2(db) }
+        try TidewayTrafficStatsSQLiteBridge.applyBatch(batch, db: db)
+    }
+
+    private static func makeTupleHash(_ tupleJSON: Data) -> String {
+        SHA256.hash(data: tupleJSON).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func takePersistenceBatchLocked(at now: Date, forceFullRewrite: Bool) throws -> PersistenceBatch {
+        let full = forceFullRewrite || needsFullRewrite
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .iso8601
+
+        var headers: [BucketHeaderRecord] = []
+        var tuples: [BucketTupleRecord] = []
+        var metaRecords: [DimensionMetaRecord] = []
+        var replacedMonthly: [String] = []
+        var removedDaily: [String] = []
+
+        func appendTuple(_ acc: TupleAccumulator, scope: String, periodKey: String) throws {
+            let json = try encoder.encode(acc.key)
+            tuples.append(BucketTupleRecord(
+                scope: scope,
+                periodKey: periodKey,
+                tupleHash: Self.makeTupleHash(json),
+                tupleJSON: json,
+                uploadBytes: acc.uploadBytes,
+                downloadBytes: acc.downloadBytes,
+                connectionCount: acc.connectionCount
+            ))
+        }
+
+        if full {
+            headers.append(BucketHeaderRecord(
+                scope: "all",
+                periodKey: "",
+                uploadBytes: allTimeBucket.uploadBytes,
+                downloadBytes: allTimeBucket.downloadBytes,
+                connectionCount: allTimeBucket.connectionCount
+            ))
+            for acc in allTimeBucket.tuples {
+                try appendTuple(acc, scope: "all", periodKey: "")
+            }
+            for (dayKey, bucket) in dailyBuckets {
+                headers.append(BucketHeaderRecord(
+                    scope: "day",
+                    periodKey: dayKey,
+                    uploadBytes: bucket.uploadBytes,
+                    downloadBytes: bucket.downloadBytes,
+                    connectionCount: bucket.connectionCount
+                ))
+                for acc in bucket.tuples {
+                    try appendTuple(acc, scope: "day", periodKey: dayKey)
+                }
+            }
+            for (monthKey, bucket) in archivedMonthlyBuckets {
+                headers.append(BucketHeaderRecord(
+                    scope: "month",
+                    periodKey: monthKey,
+                    uploadBytes: bucket.uploadBytes,
+                    downloadBytes: bucket.downloadBytes,
+                    connectionCount: bucket.connectionCount
+                ))
+                for acc in bucket.tuples {
+                    try appendTuple(acc, scope: "month", periodKey: monthKey)
+                }
+            }
+            for (k, v) in processMetadata {
+                metaRecords.append(DimensionMetaRecord(kind: "process", dimKey: k, payloadJSON: try encoder.encode(v)))
+            }
+            for (k, v) in policyMetadata {
+                metaRecords.append(DimensionMetaRecord(kind: "policy", dimKey: k, payloadJSON: try encoder.encode(v)))
+            }
+            for (k, v) in protocolMetadata {
+                metaRecords.append(DimensionMetaRecord(kind: "protocol", dimKey: k, payloadJSON: try encoder.encode(v)))
+            }
+        } else {
+            if !dirtyAllTimeTuples.isEmpty {
+                headers.append(BucketHeaderRecord(
+                    scope: "all",
+                    periodKey: "",
+                    uploadBytes: allTimeBucket.uploadBytes,
+                    downloadBytes: allTimeBucket.downloadBytes,
+                    connectionCount: allTimeBucket.connectionCount
+                ))
+                for key in dirtyAllTimeTuples {
+                    if let acc = allTimeBucket.accumulator(for: key) {
+                        try appendTuple(acc, scope: "all", periodKey: "")
+                    }
+                }
+            }
+            for (dayKey, keys) in dirtyDailyTuples {
+                guard var bucket = dailyBuckets[dayKey] else { continue }
+                headers.append(BucketHeaderRecord(
+                    scope: "day",
+                    periodKey: dayKey,
+                    uploadBytes: bucket.uploadBytes,
+                    downloadBytes: bucket.downloadBytes,
+                    connectionCount: bucket.connectionCount
+                ))
+                for key in keys {
+                    if let acc = bucket.accumulator(for: key) {
+                        try appendTuple(acc, scope: "day", periodKey: dayKey)
+                    }
+                }
+                dailyBuckets[dayKey] = bucket
+            }
+            for monthKey in dirtyArchivedMonthlyKeys {
+                guard let bucket = archivedMonthlyBuckets[monthKey] else { continue }
+                replacedMonthly.append(monthKey)
+                headers.append(BucketHeaderRecord(
+                    scope: "month",
+                    periodKey: monthKey,
+                    uploadBytes: bucket.uploadBytes,
+                    downloadBytes: bucket.downloadBytes,
+                    connectionCount: bucket.connectionCount
+                ))
+                for acc in bucket.tuples {
+                    try appendTuple(acc, scope: "month", periodKey: monthKey)
+                }
+            }
+            removedDaily = Array(removedDailyKeys)
+            for k in dirtyProcessMetaKeys {
+                if let v = processMetadata[k] {
+                    metaRecords.append(DimensionMetaRecord(kind: "process", dimKey: k, payloadJSON: try encoder.encode(v)))
+                }
+            }
+            for k in dirtyPolicyMetaKeys {
+                if let v = policyMetadata[k] {
+                    metaRecords.append(DimensionMetaRecord(kind: "policy", dimKey: k, payloadJSON: try encoder.encode(v)))
+                }
+            }
+            for k in dirtyProtocolMetaKeys {
+                if let v = protocolMetadata[k] {
+                    metaRecords.append(DimensionMetaRecord(kind: "protocol", dimKey: k, payloadJSON: try encoder.encode(v)))
+                }
+            }
+        }
+
+        let shouldWriteWatermarks = full || dirtyWatermarks
+        var watermarkRecords: [WatermarkRecord] = []
+        if shouldWriteWatermarks {
+            let bounded = boundedWatermarksForPersistence()
+            watermarkRecords.reserveCapacity(bounded.count)
+            for (k, v) in bounded {
+                watermarkRecords.append(WatermarkRecord(
+                    seenKey: k,
+                    payloadJSON: try encoder.encode(v),
+                    isClosed: v.isClosed,
+                    lastTouched: v.lastTouchedAt.timeIntervalSince1970
+                ))
+            }
+        }
+
+        isDirty = false
+        needsFullRewrite = false
+        clearDirtySetsLocked()
+        lastPersistedAt = now
+
+        return PersistenceBatch(
+            isFullRewrite: full,
+            updatedAt: now,
+            bucketHeaders: headers,
+            upsertedTuples: tuples,
+            removedDailyKeys: removedDaily,
+            replacedMonthlyScopes: replacedMonthly,
+            dimensionMeta: metaRecords,
+            replaceWatermarks: shouldWriteWatermarks,
+            watermarks: watermarkRecords
+        )
     }
 
     private func boundedWatermarksForPersistence() -> [String: ConnectionWatermark] {
@@ -1748,7 +2271,7 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
 
     private func recordMetadata(_ normalized: TidewayTrafficNormalizedDimensions) {
         let existingProcess = processMetadata[normalized.processKey]
-        processMetadata[normalized.processKey] = ProcessMeta(
+        let nextProcess = ProcessMeta(
             displayName: normalized.processDisplayName,
             isSystemBoundary: normalized.isSystemBoundary || (existingProcess?.isSystemBoundary == true),
             processPath: normalized.processPath ?? existingProcess?.processPath,
@@ -1756,16 +2279,28 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
             bundleID: normalized.bundleID ?? existingProcess?.bundleID,
             appBundlePath: normalized.appBundlePath ?? existingProcess?.appBundlePath
         )
+        if existingProcess != nextProcess {
+            processMetadata[normalized.processKey] = nextProcess
+            dirtyProcessMetaKeys.insert(normalized.processKey)
+        }
         let existingPolicy = policyMetadata[normalized.policyKey]
-        policyMetadata[normalized.policyKey] = PolicyMeta(
+        let nextPolicy = PolicyMeta(
             policyGroup: normalized.policyGroup ?? existingPolicy?.policyGroup,
             chain: normalized.chain.isEmpty ? (existingPolicy?.chain ?? []) : normalized.chain
         )
+        if existingPolicy != nextPolicy {
+            policyMetadata[normalized.policyKey] = nextPolicy
+            dirtyPolicyMetaKeys.insert(normalized.policyKey)
+        }
         let existingProto = protocolMetadata[normalized.protocolKey]
-        protocolMetadata[normalized.protocolKey] = ProtocolMeta(
+        let nextProto = ProtocolMeta(
             l7Protocol: normalized.l7Protocol ?? existingProto?.l7Protocol,
             inboundType: normalized.inboundType ?? existingProto?.inboundType
         )
+        if existingProto != nextProto {
+            protocolMetadata[normalized.protocolKey] = nextProto
+            dirtyProtocolMetaKeys.insert(normalized.protocolKey)
+        }
     }
 
     private func dimensionsForTuple(_ key: TupleKey) -> TidewayTrafficNormalizedDimensions {
@@ -1850,6 +2385,9 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
             if let bucket = dailyBuckets.removeValue(forKey: dayKey) {
                 let monthPrefix = String(dayKey.prefix(7))
                 archivedMonthlyBuckets[monthPrefix, default: PersistedBucket()].merge(bucket)
+                dirtyDailyTuples.removeValue(forKey: dayKey)
+                removedDailyKeys.insert(dayKey)
+                dirtyArchivedMonthlyKeys.insert(monthPrefix)
             }
         }
     }
@@ -1931,5 +2469,429 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
     private func monthKeyString(for date: Date) -> String {
         let comps = calendar.dateComponents([.year, .month], from: date)
         return String(format: "%04d-%02d", comps.year ?? 1970, comps.month ?? 1)
+    }
+}
+
+// MARK: - SQLite3 WAL Incremental Persistence Engine (WP-08)
+
+private actor TidewayTrafficStatsPersistenceActor {
+    private let dbURL: URL
+    private let dataRoot: URL
+    private var db: OpaquePointer?
+
+    init(dataRoot: URL, dbURL: URL) {
+        self.dataRoot = dataRoot
+        self.dbURL = dbURL
+    }
+
+    deinit {
+        if let db { sqlite3_close_v2(db) }
+    }
+
+    func commit(_ batch: TidewayTrafficStatsStore.PersistenceBatch) throws {
+        try TidewayTrafficStatsStore.ensurePrivateDirectory(dataRoot)
+        try openIfNeeded()
+        guard let handle = db else {
+            throw XiliuError.unavailable("SQLite 流量統計資料庫未開啟")
+        }
+        try TidewayTrafficStatsSQLiteBridge.applyBatch(batch, db: handle)
+    }
+
+    private func openIfNeeded() throws {
+        if db != nil { return }
+        db = try TidewayTrafficStatsSQLiteBridge.openDatabase(at: dbURL)
+    }
+}
+
+private enum TidewayTrafficStatsSQLiteBridge {
+    private static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    struct LoadedSQLiteState {
+        var updatedAt: Date?
+        var allTime: TidewayTrafficStatsStore.PersistedBucket
+        var dailyBuckets: [String: TidewayTrafficStatsStore.PersistedBucket]
+        var archivedMonthlyBuckets: [String: TidewayTrafficStatsStore.PersistedBucket]
+        var processMetadata: [String: TidewayTrafficStatsStore.ProcessMeta]
+        var policyMetadata: [String: TidewayTrafficStatsStore.PolicyMeta]
+        var protocolMetadata: [String: TidewayTrafficStatsStore.ProtocolMeta]
+        var watermarks: [String: TidewayTrafficStatsStore.ConnectionWatermark]
+    }
+
+    static func openDatabase(at url: URL) throws -> OpaquePointer {
+        var db: OpaquePointer?
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        let rc = sqlite3_open_v2(url.path, &db, flags, nil)
+        guard rc == SQLITE_OK, let handle = db else {
+            let msg = db.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "open error \(rc)"
+            if let db { sqlite3_close_v2(db) }
+            throw XiliuError.unavailable("無法開啟流量統計 SQLite 資料庫：\(msg)")
+        }
+        _ = chmod(url.path, 0o600)
+        do {
+            try exec(handle, "PRAGMA journal_mode = WAL;")
+            try exec(handle, "PRAGMA synchronous = NORMAL;")
+            try exec(handle, "PRAGMA busy_timeout = 5000;")
+            try exec(handle, """
+                CREATE TABLE IF NOT EXISTS store_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS bucket_headers (
+                    scope TEXT NOT NULL,
+                    period_key TEXT NOT NULL,
+                    upload_u64 TEXT NOT NULL,
+                    download_u64 TEXT NOT NULL,
+                    connection_count INTEGER NOT NULL,
+                    PRIMARY KEY (scope, period_key)
+                );
+                CREATE TABLE IF NOT EXISTS bucket_tuples (
+                    scope TEXT NOT NULL,
+                    period_key TEXT NOT NULL,
+                    tuple_hash TEXT NOT NULL,
+                    tuple_json BLOB NOT NULL,
+                    upload_u64 TEXT NOT NULL,
+                    download_u64 TEXT NOT NULL,
+                    connection_count INTEGER NOT NULL,
+                    PRIMARY KEY (scope, period_key, tuple_hash)
+                );
+                CREATE TABLE IF NOT EXISTS dimension_meta (
+                    kind TEXT NOT NULL,
+                    dim_key TEXT NOT NULL,
+                    payload_json BLOB NOT NULL,
+                    PRIMARY KEY (kind, dim_key)
+                );
+                CREATE TABLE IF NOT EXISTS watermarks (
+                    seen_key TEXT PRIMARY KEY,
+                    payload_json BLOB NOT NULL,
+                    is_closed INTEGER NOT NULL,
+                    last_touched REAL NOT NULL
+                );
+                """)
+        } catch {
+            sqlite3_close_v2(handle)
+            throw error
+        }
+        return handle
+    }
+
+    static func loadAll(from url: URL) throws -> LoadedSQLiteState {
+        var db: OpaquePointer?
+        let rc = sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil)
+        guard rc == SQLITE_OK, let handle = db else {
+            if let db { sqlite3_close_v2(db) }
+            throw XiliuError.invalid("無法讀取流量統計 SQLite 資料庫")
+        }
+        defer { sqlite3_close_v2(handle) }
+        try exec(handle, "PRAGMA busy_timeout = 5000;")
+
+        // Verify database integrity via PRAGMA quick_check
+        var quickCheckOK = false
+        try query(handle, "PRAGMA quick_check;") { stmt in
+            if let text = columnText(stmt, 0), text.lowercased() == "ok" {
+                quickCheckOK = true
+            }
+        }
+        guard quickCheckOK else {
+            throw XiliuError.invalid("SQLite quick_check 失敗")
+        }
+
+        var schemaVersion: String?
+        var updatedAtStr: String?
+        try query(handle, "SELECT key, value FROM store_meta;") { stmt in
+            guard let k = columnText(stmt, 0), let v = columnText(stmt, 1) else { return }
+            if k == "schema_version" { schemaVersion = v }
+            else if k == "updated_at" { updatedAtStr = v }
+        }
+        if let schemaVersion, schemaVersion != "2" {
+            throw XiliuError.unsupported("不支援的流量統計資料庫版本：\(schemaVersion)")
+        }
+
+        let iso = ISO8601DateFormatter()
+        let updatedAt = updatedAtStr.flatMap { iso.date(from: $0) }
+
+        var allTime = TidewayTrafficStatsStore.PersistedBucket()
+        var dailyBuckets: [String: TidewayTrafficStatsStore.PersistedBucket] = [:]
+        var archivedMonthlyBuckets: [String: TidewayTrafficStatsStore.PersistedBucket] = [:]
+
+        try query(handle, "SELECT scope, period_key, upload_u64, download_u64, connection_count FROM bucket_headers;") { stmt in
+            guard let scope = columnText(stmt, 0),
+                  let periodKey = columnText(stmt, 1),
+                  let upStr = columnText(stmt, 2),
+                  let downStr = columnText(stmt, 3),
+                  let up = UInt64(upStr),
+                  let down = UInt64(downStr) else {
+                throw XiliuError.invalid("bucket_headers 欄位損毀")
+            }
+            let conns = Int(sqlite3_column_int64(stmt, 4))
+            var bucket = TidewayTrafficStatsStore.PersistedBucket()
+            bucket.uploadBytes = up
+            bucket.downloadBytes = down
+            bucket.connectionCount = conns
+            switch scope {
+            case "all": allTime = bucket
+            case "day": dailyBuckets[periodKey] = bucket
+            case "month": archivedMonthlyBuckets[periodKey] = bucket
+            default: break
+            }
+        }
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+
+        try query(handle, "SELECT scope, period_key, tuple_json, upload_u64, download_u64, connection_count FROM bucket_tuples;") { stmt in
+            guard let scope = columnText(stmt, 0),
+                  let periodKey = columnText(stmt, 1),
+                  let upStr = columnText(stmt, 3),
+                  let downStr = columnText(stmt, 4),
+                  let up = UInt64(upStr),
+                  let down = UInt64(downStr) else {
+                throw XiliuError.invalid("bucket_tuples 欄位損毀")
+            }
+            let jsonData = columnBlob(stmt, 2)
+            let key = try decoder.decode(TidewayTrafficStatsStore.TupleKey.self, from: jsonData)
+            let conns = Int(sqlite3_column_int64(stmt, 5))
+            let acc = TidewayTrafficStatsStore.TupleAccumulator(
+                key: key,
+                uploadBytes: up,
+                downloadBytes: down,
+                connectionCount: conns
+            )
+            switch scope {
+            case "all": allTime.tuples.append(acc)
+            case "day": dailyBuckets[periodKey, default: TidewayTrafficStatsStore.PersistedBucket()].tuples.append(acc)
+            case "month": archivedMonthlyBuckets[periodKey, default: TidewayTrafficStatsStore.PersistedBucket()].tuples.append(acc)
+            default: break
+            }
+        }
+
+        var processMeta: [String: TidewayTrafficStatsStore.ProcessMeta] = [:]
+        var policyMeta: [String: TidewayTrafficStatsStore.PolicyMeta] = [:]
+        var protocolMeta: [String: TidewayTrafficStatsStore.ProtocolMeta] = [:]
+        try query(handle, "SELECT kind, dim_key, payload_json FROM dimension_meta;") { stmt in
+            guard let kind = columnText(stmt, 0), let dimKey = columnText(stmt, 1) else { return }
+            let blob = columnBlob(stmt, 2)
+            switch kind {
+            case "process":
+                processMeta[dimKey] = try decoder.decode(TidewayTrafficStatsStore.ProcessMeta.self, from: blob)
+            case "policy":
+                policyMeta[dimKey] = try decoder.decode(TidewayTrafficStatsStore.PolicyMeta.self, from: blob)
+            case "protocol":
+                protocolMeta[dimKey] = try decoder.decode(TidewayTrafficStatsStore.ProtocolMeta.self, from: blob)
+            default:
+                break
+            }
+        }
+
+        var watermarks: [String: TidewayTrafficStatsStore.ConnectionWatermark] = [:]
+        try query(handle, "SELECT seen_key, payload_json FROM watermarks;") { stmt in
+            guard let seenKey = columnText(stmt, 0) else { return }
+            let blob = columnBlob(stmt, 1)
+            watermarks[seenKey] = try decoder.decode(TidewayTrafficStatsStore.ConnectionWatermark.self, from: blob)
+        }
+
+        return LoadedSQLiteState(
+            updatedAt: updatedAt,
+            allTime: allTime,
+            dailyBuckets: dailyBuckets,
+            archivedMonthlyBuckets: archivedMonthlyBuckets,
+            processMetadata: processMeta,
+            policyMetadata: policyMeta,
+            protocolMetadata: protocolMeta,
+            watermarks: watermarks
+        )
+    }
+
+    static func applyBatch(_ batch: TidewayTrafficStatsStore.PersistenceBatch, db: OpaquePointer) throws {
+        try exec(db, "BEGIN IMMEDIATE;")
+        do {
+            if batch.isFullRewrite {
+                try exec(db, """
+                    DELETE FROM bucket_headers;
+                    DELETE FROM bucket_tuples;
+                    DELETE FROM dimension_meta;
+                    DELETE FROM watermarks;
+                    """)
+            } else {
+                if !batch.removedDailyKeys.isEmpty {
+                    let delHdr = try prepare(db, "DELETE FROM bucket_headers WHERE scope = 'day' AND period_key = ?;")
+                    defer { sqlite3_finalize(delHdr) }
+                    let delTup = try prepare(db, "DELETE FROM bucket_tuples WHERE scope = 'day' AND period_key = ?;")
+                    defer { sqlite3_finalize(delTup) }
+                    for dayKey in batch.removedDailyKeys {
+                        sqlite3_reset(delHdr); sqlite3_clear_bindings(delHdr)
+                        bindText(delHdr, 1, dayKey)
+                        try stepDone(db, delHdr)
+
+                        sqlite3_reset(delTup); sqlite3_clear_bindings(delTup)
+                        bindText(delTup, 1, dayKey)
+                        try stepDone(db, delTup)
+                    }
+                }
+                if !batch.replacedMonthlyScopes.isEmpty {
+                    let delMonTup = try prepare(db, "DELETE FROM bucket_tuples WHERE scope = 'month' AND period_key = ?;")
+                    defer { sqlite3_finalize(delMonTup) }
+                    for monthKey in batch.replacedMonthlyScopes {
+                        sqlite3_reset(delMonTup); sqlite3_clear_bindings(delMonTup)
+                        bindText(delMonTup, 1, monthKey)
+                        try stepDone(db, delMonTup)
+                    }
+                }
+            }
+
+            if !batch.bucketHeaders.isEmpty {
+                let stmt = try prepare(db, """
+                    INSERT OR REPLACE INTO bucket_headers (scope, period_key, upload_u64, download_u64, connection_count)
+                    VALUES (?, ?, ?, ?, ?);
+                    """)
+                defer { sqlite3_finalize(stmt) }
+                for h in batch.bucketHeaders {
+                    sqlite3_reset(stmt); sqlite3_clear_bindings(stmt)
+                    bindText(stmt, 1, h.scope)
+                    bindText(stmt, 2, h.periodKey)
+                    bindText(stmt, 3, String(h.uploadBytes))
+                    bindText(stmt, 4, String(h.downloadBytes))
+                    sqlite3_bind_int64(stmt, 5, Int64(h.connectionCount))
+                    try stepDone(db, stmt)
+                }
+            }
+
+            if !batch.upsertedTuples.isEmpty {
+                let stmt = try prepare(db, """
+                    INSERT OR REPLACE INTO bucket_tuples (scope, period_key, tuple_hash, tuple_json, upload_u64, download_u64, connection_count)
+                    VALUES (?, ?, ?, ?, ?, ?, ?);
+                    """)
+                defer { sqlite3_finalize(stmt) }
+                for t in batch.upsertedTuples {
+                    sqlite3_reset(stmt); sqlite3_clear_bindings(stmt)
+                    bindText(stmt, 1, t.scope)
+                    bindText(stmt, 2, t.periodKey)
+                    bindText(stmt, 3, t.tupleHash)
+                    bindBlob(stmt, 4, t.tupleJSON)
+                    bindText(stmt, 5, String(t.uploadBytes))
+                    bindText(stmt, 6, String(t.downloadBytes))
+                    sqlite3_bind_int64(stmt, 7, Int64(t.connectionCount))
+                    try stepDone(db, stmt)
+                }
+            }
+
+            if !batch.dimensionMeta.isEmpty {
+                let stmt = try prepare(db, """
+                    INSERT OR REPLACE INTO dimension_meta (kind, dim_key, payload_json)
+                    VALUES (?, ?, ?);
+                    """)
+                defer { sqlite3_finalize(stmt) }
+                for m in batch.dimensionMeta {
+                    sqlite3_reset(stmt); sqlite3_clear_bindings(stmt)
+                    bindText(stmt, 1, m.kind)
+                    bindText(stmt, 2, m.dimKey)
+                    bindBlob(stmt, 3, m.payloadJSON)
+                    try stepDone(db, stmt)
+                }
+            }
+
+            if batch.replaceWatermarks {
+                if !batch.isFullRewrite {
+                    try exec(db, "DELETE FROM watermarks;")
+                }
+                if !batch.watermarks.isEmpty {
+                    let stmt = try prepare(db, """
+                        INSERT OR REPLACE INTO watermarks (seen_key, payload_json, is_closed, last_touched)
+                        VALUES (?, ?, ?, ?);
+                        """)
+                    defer { sqlite3_finalize(stmt) }
+                    for w in batch.watermarks {
+                        sqlite3_reset(stmt); sqlite3_clear_bindings(stmt)
+                        bindText(stmt, 1, w.seenKey)
+                        bindBlob(stmt, 2, w.payloadJSON)
+                        sqlite3_bind_int(stmt, 3, w.isClosed ? 1 : 0)
+                        sqlite3_bind_double(stmt, 4, w.lastTouched)
+                        try stepDone(db, stmt)
+                    }
+                }
+            }
+
+            let iso = ISO8601DateFormatter()
+            let metaStmt = try prepare(db, "INSERT OR REPLACE INTO store_meta (key, value) VALUES (?, ?);")
+            defer { sqlite3_finalize(metaStmt) }
+            for (k, v) in [("schema_version", "2"), ("updated_at", iso.string(from: batch.updatedAt))] {
+                sqlite3_reset(metaStmt); sqlite3_clear_bindings(metaStmt)
+                bindText(metaStmt, 1, k)
+                bindText(metaStmt, 2, v)
+                try stepDone(db, metaStmt)
+            }
+
+            try exec(db, "COMMIT;")
+        } catch {
+            _ = sqlite3_exec(db, "ROLLBACK;", nil, nil, nil)
+            throw error
+        }
+    }
+
+    private static func exec(_ db: OpaquePointer, _ sql: String) throws {
+        var errMsg: UnsafeMutablePointer<CChar>?
+        let rc = sqlite3_exec(db, sql, nil, nil, &errMsg)
+        if rc != SQLITE_OK {
+            let msg = errMsg.map { String(cString: $0) } ?? String(cString: sqlite3_errmsg(db))
+            if let errMsg { sqlite3_free(errMsg) }
+            throw XiliuError.unavailable("SQLite 執行失敗（\(rc)）：\(msg)")
+        }
+    }
+
+    private static func prepare(_ db: OpaquePointer, _ sql: String) throws -> OpaquePointer {
+        var stmt: OpaquePointer?
+        let rc = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
+        guard rc == SQLITE_OK, let prepared = stmt else {
+            throw XiliuError.unavailable("SQLite prepare 失敗（\(rc)）：\(String(cString: sqlite3_errmsg(db)))")
+        }
+        return prepared
+    }
+
+    private static func stepDone(_ db: OpaquePointer, _ stmt: OpaquePointer) throws {
+        let rc = sqlite3_step(stmt)
+        guard rc == SQLITE_DONE else {
+            throw XiliuError.unavailable("SQLite step 失敗（\(rc)）：\(String(cString: sqlite3_errmsg(db)))")
+        }
+    }
+
+    private static func query(_ db: OpaquePointer, _ sql: String, row: (OpaquePointer) throws -> Void) throws {
+        let stmt = try prepare(db, sql)
+        defer { sqlite3_finalize(stmt) }
+        while true {
+            let rc = sqlite3_step(stmt)
+            if rc == SQLITE_ROW {
+                try row(stmt)
+            } else if rc == SQLITE_DONE {
+                break
+            } else {
+                throw XiliuError.unavailable("SQLite query 失敗（\(rc)）：\(String(cString: sqlite3_errmsg(db)))")
+            }
+        }
+    }
+
+    private static func bindText(_ stmt: OpaquePointer, _ index: Int32, _ value: String) {
+        value.withCString { ptr in
+            _ = sqlite3_bind_text(stmt, index, ptr, -1, sqliteTransient)
+        }
+    }
+
+    private static func bindBlob(_ stmt: OpaquePointer, _ index: Int32, _ data: Data) {
+        if data.isEmpty {
+            _ = sqlite3_bind_blob(stmt, index, nil, 0, sqliteTransient)
+        } else {
+            data.withUnsafeBytes { raw in
+                _ = sqlite3_bind_blob(stmt, index, raw.baseAddress, Int32(raw.count), sqliteTransient)
+            }
+        }
+    }
+
+    private static func columnText(_ stmt: OpaquePointer, _ index: Int32) -> String? {
+        guard let ptr = sqlite3_column_text(stmt, index) else { return nil }
+        return String(cString: ptr)
+    }
+
+    private static func columnBlob(_ stmt: OpaquePointer, _ index: Int32) -> Data {
+        let count = Int(sqlite3_column_bytes(stmt, index))
+        guard count > 0, let ptr = sqlite3_column_blob(stmt, index) else { return Data() }
+        return Data(bytes: ptr, count: count)
     }
 }

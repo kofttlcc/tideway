@@ -22,7 +22,8 @@ const (
 	fakeIPStateFileName   = "xiliu-fakeip-state.json"
 	maxFakeIPMappings     = 65536
 	maxFakeIPStateBytes   = 16 * 1024 * 1024
-	fakeIPPersistDebounce = 250 * time.Millisecond
+	fakeIPPersistDebounce = 20 * time.Second
+	fakeIPMaxPersistDelay = 60 * time.Second
 )
 
 var _ adapter.FakeIPStorage = (*reloadableFakeIPStorage)(nil)
@@ -54,9 +55,11 @@ type reloadableFakeIPStorage struct {
 	loaded          bool
 	closed          bool
 	dirty           bool
+	firstDirtyAt    time.Time
 	seq             uint64
 	timer           *time.Timer
 	persistDebounce time.Duration
+	maxPersistDelay time.Duration
 
 	metadata     *adapter.FakeIPMetadata
 	addressCache map[netip.Addr]string
@@ -69,6 +72,7 @@ type reloadableFakeIPStorage struct {
 func newReloadableFakeIPStorage() *reloadableFakeIPStorage {
 	return &reloadableFakeIPStorage{
 		persistDebounce: fakeIPPersistDebounce,
+		maxPersistDelay: fakeIPMaxPersistDelay,
 		addressCache:    make(map[netip.Addr]string),
 		domainCache4:    make(map[string]netip.Addr),
 		domainCache6:    make(map[string]netip.Addr),
@@ -161,6 +165,10 @@ func (s *reloadableFakeIPStorage) storeLocked(address netip.Addr, domain string)
 }
 
 func (s *reloadableFakeIPStorage) schedulePersistLocked() {
+	now := time.Now()
+	if !s.dirty {
+		s.firstDirtyAt = now
+	}
 	s.dirty = true
 	s.seq++
 	if s.attachedDir == "" || s.closed {
@@ -169,6 +177,19 @@ func (s *reloadableFakeIPStorage) schedulePersistLocked() {
 	delay := s.persistDebounce
 	if delay <= 0 {
 		delay = fakeIPPersistDebounce
+	}
+	maxDelay := s.maxPersistDelay
+	if maxDelay <= 0 {
+		maxDelay = fakeIPMaxPersistDelay
+	}
+	// 若持續瀏覽導致首次變髒已接近上限，不再無限重置計時器
+	if maxDelay > delay && !s.firstDirtyAt.IsZero() {
+		remainingCeiling := maxDelay - now.Sub(s.firstDirtyAt)
+		if remainingCeiling <= 0 {
+			delay = time.Millisecond
+		} else if remainingCeiling < delay {
+			delay = remainingCeiling
+		}
 	}
 	if s.timer == nil {
 		s.timer = time.AfterFunc(delay, func() {
@@ -323,6 +344,7 @@ func (s *reloadableFakeIPStorage) AttachWorkingDir(workingDir string) error {
 	s.loaded = true
 	s.closed = false
 	s.dirty = false
+	s.firstDirtyAt = time.Time{}
 	s.seq++
 	s.mu.Unlock()
 
@@ -416,6 +438,7 @@ func (s *reloadableFakeIPStorage) Flush() error {
 	s.mu.Lock()
 	if s.seq == seq && s.attachedDir == targetDir {
 		s.dirty = false
+		s.firstDirtyAt = time.Time{}
 	}
 	s.mu.Unlock()
 	return nil
@@ -496,6 +519,7 @@ func (s *reloadableFakeIPStorage) FakeIPReset() error {
 		s.timer.Stop()
 	}
 	s.dirty = false
+	s.firstDirtyAt = time.Time{}
 	s.seq++
 	s.mu.Unlock()
 

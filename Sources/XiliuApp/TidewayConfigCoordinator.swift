@@ -364,9 +364,18 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
                     await self?.ensureObservationConnectedIfNeeded()
                 }
             }
+            if selectedTab != oldValue, isStatsBreakdownVisible, statsNeedsRefresh {
+                refreshTrafficStatsSnapshot(forceFullBreakdown: true)
+            }
         }
     }
-    @Published var connectionsSubTab: TidewayConnectionsSubTab = .active
+    @Published var connectionsSubTab: TidewayConnectionsSubTab = .active {
+        didSet {
+            if connectionsSubTab != oldValue, isStatsBreakdownVisible, statsNeedsRefresh {
+                refreshTrafficStatsSnapshot(forceFullBreakdown: true)
+            }
+        }
+    }
     @Published var connectionsFilter: TidewayTrafficFilterCriteria = TidewayTrafficFilterCriteria()
     @Published var selectedStatsWindow: TidewayTrafficTimeWindow = .cumulative
     @Published var selectedStatsDimension: TidewayTrafficDimension = .process
@@ -424,6 +433,73 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
         let packages: [String]
     }
 
+    private struct TidewayBoundedLRUCache<Key: Hashable, Value> {
+        private final class Node {
+            let key: Key
+            var value: Value
+            var prev: Node?
+            var next: Node?
+            init(key: Key, value: Value) {
+                self.key = key
+                self.value = value
+            }
+        }
+
+        let capacity: Int
+        private var map: [Key: Node] = [:]
+        private var head: Node?
+        private var tail: Node?
+
+        init(capacity: Int) {
+            self.capacity = max(1, capacity)
+            self.map.reserveCapacity(self.capacity)
+        }
+
+        mutating func value(forKey key: Key) -> Value? {
+            guard let node = map[key] else { return nil }
+            moveToFront(node)
+            return node.value
+        }
+
+        mutating func setValue(_ value: Value, forKey key: Key) {
+            if let existing = map[key] {
+                existing.value = value
+                moveToFront(existing)
+                return
+            }
+            let node = Node(key: key, value: value)
+            map[key] = node
+            insertAtFront(node)
+            if map.count > capacity, let lru = tail {
+                removeNode(lru)
+                map.removeValue(forKey: lru.key)
+            }
+        }
+
+        private mutating func insertAtFront(_ node: Node) {
+            node.prev = nil
+            node.next = head
+            head?.prev = node
+            head = node
+            if tail == nil { tail = node }
+        }
+
+        private mutating func moveToFront(_ node: Node) {
+            guard head !== node else { return }
+            removeNode(node)
+            insertAtFront(node)
+        }
+
+        private mutating func removeNode(_ node: Node) {
+            node.prev?.next = node.next
+            node.next?.prev = node.prev
+            if head === node { head = node.next }
+            if tail === node { tail = node.prev }
+            node.prev = nil
+            node.next = nil
+        }
+    }
+
     private let connectivityDefaults: UserDefaults
     private var connectivityEpoch = UUID()
     private var activeBatchConnectivityTask: Task<ConnectivityBatchOutcome, Never>?
@@ -446,10 +522,15 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
     private var lastIngestedConnectionsRevision: UInt64 = 0
     private var ingestedClosedWatermarks: [String: (up: UInt64, down: UInt64)] = [:]
     private var statsNeedsRefresh: Bool = true
+    private var lastFullStatsSnapshotAt: ContinuousClock.Instant? = nil
+    private static let fullStatsSnapshotMinInterval: Duration = .seconds(1)
+    private var isStatsBreakdownVisible: Bool {
+        selectedTab == .overview || (selectedTab == .connections && connectionsSubTab == .stats)
+    }
     private var pendingTrafficSyncScheduled: Bool = false
     private var lastNotifiedEngineRunning: Bool? = nil
     private var lastNotifiedCheckingOrApplying: Bool? = nil
-    private var processIdentityCache: [ProcessIdentityCacheKey: NativeProcessIdentity] = [:]
+    private var processIdentityCache = TidewayBoundedLRUCache<ProcessIdentityCacheKey, NativeProcessIdentity>(capacity: 256)
     private final class SubscriptionRefreshSchedulerBox: @unchecked Sendable {
         private let lock = NSLock()
         private var task: Task<Void, Never>?
@@ -567,7 +648,7 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
                     let hydrated = try store.hydrateFromDiskIfNeeded()
                     if hydrated {
                         await MainActor.run { [weak self] in
-                            self?.refreshTrafficStatsSnapshot()
+                            self?.refreshTrafficStatsSnapshot(forceFullBreakdown: true)
                         }
                     }
                 } catch {
@@ -924,7 +1005,7 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
         let shouldStartNewSession = statsSessionTracker.update(isEngineRunning: running, workerID: workerID)
         wasEngineRunningForStats = running
         if wasRunning && !running {
-            flushTrafficStats()
+            flushTrafficStatsInBackground()
         }
         if statsSessionTracker.activeSessionID != previousSessionID {
             ingestedClosedWatermarks.removeAll(keepingCapacity: true)
@@ -933,7 +1014,7 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
         if shouldStartNewSession {
             trafficStatsStore?.startNewSession()
             ingestedClosedWatermarks.removeAll(keepingCapacity: true)
-            refreshTrafficStatsSnapshot()
+            refreshTrafficStatsSnapshot(forceFullBreakdown: true)
         }
     }
 
@@ -966,7 +1047,7 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
                 ingestedClosedWatermarks[item.id] = (item.up, item.down)
             }
             if changed {
-                refreshTrafficStatsSnapshot()
+                refreshTrafficStatsSnapshot(forceFullBreakdown: false)
             }
         } catch {
             workspace.record("trafficStatsStore ingest failed: \(error)")
@@ -980,7 +1061,7 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
             ingestConnectionsSynchronously(Array(obs.connections.values))
         }
         if statsNeedsRefresh {
-            refreshTrafficStatsSnapshot()
+            refreshTrafficStatsSnapshot(forceFullBreakdown: false)
         }
 
         let running = isEngineRunning
@@ -1042,7 +1123,7 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
     func setStatsWindow(_ window: TidewayTrafficTimeWindow) {
         selectedStatsWindow = window
         connectionsFilter.timeWindow = window
-        refreshTrafficStatsSnapshot()
+        refreshTrafficStatsSnapshot(forceFullBreakdown: true)
     }
 
     func statsSnapshot(
@@ -1059,7 +1140,7 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
         let activeSamples = workspace.runtime.observation.connections.values.map { cachedTrafficSample(from: $0) }
         do {
             try store.reset(activeConnections: activeSamples, activeSessionID: activeStatsSessionID)
-            refreshTrafficStatsSnapshot()
+            refreshTrafficStatsSnapshot(forceFullBreakdown: true)
         } catch {
             bannerMessage = NativeProductEnvironment.displayError(error)
             workspace.record("trafficStatsStore reset failed: \(error)")
@@ -1075,27 +1156,60 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
         }
     }
 
+    func flushTrafficStatsInBackground() {
+        guard let store = trafficStatsStore else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            do {
+                try await store.flushAsync()
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.workspace.record("trafficStatsStore async flush failed: \(error)")
+                }
+            }
+        }
+    }
+
     func dismissStatsRecoveryWarning() {
         statsRecoveryWarning = nil
     }
 
-    private func refreshTrafficStatsSnapshot() {
-        statsNeedsRefresh = false
+    private func refreshTrafficStatsSnapshot(forceFullBreakdown: Bool = false) {
         guard let store = trafficStatsStore else {
+            statsNeedsRefresh = false
             telemetry.clearStats(window: selectedStatsWindow)
             return
         }
-        let windowSnapshot = store.snapshot(window: selectedStatsWindow)
-        let sessionSnap = store.snapshot(window: .session)
-        telemetry.updateStats(
-            windowSnapshot: windowSnapshot,
-            sessionUp: sessionSnap.totalUploadBytes,
-            sessionDown: sessionSnap.totalDownloadBytes
+
+        // 1. O(1) 頂部與本次執行總量更新（無 tuple 遍歷、無排序）
+        let sessionTotals = store.sessionTotals()
+        let windowTotals = store.quickTotals(window: selectedStatsWindow)
+        telemetry.updateTotals(
+            windowUp: windowTotals.uploadBytes,
+            windowDown: windowTotals.downloadBytes,
+            sessionUp: sessionTotals.uploadBytes,
+            sessionDown: sessionTotals.downloadBytes
         )
 
         if statsRecoveryWarning == nil, let warning = store.lastRecoveryWarning {
             statsRecoveryWarning = warning
         }
+
+        // 2. 五維度明細快照僅於統計畫面可見時計算，且串流期間至少間隔 1 秒
+        guard forceFullBreakdown || isStatsBreakdownVisible else {
+            statsNeedsRefresh = true
+            return
+        }
+        let nowInstant = ContinuousClock.now
+        if !forceFullBreakdown,
+           let lastAt = lastFullStatsSnapshotAt,
+           lastAt.duration(to: nowInstant) < Self.fullStatsSnapshotMinInterval {
+            statsNeedsRefresh = true
+            return
+        }
+
+        statsNeedsRefresh = false
+        lastFullStatsSnapshotAt = nowInstant
+        telemetry.updateStatsSnapshot(store.snapshot(window: selectedStatsWindow))
     }
 
     func cachedProcessIdentity(for connection: NativeAPIConnection) -> NativeProcessIdentity {
@@ -1105,14 +1219,11 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
             userName: connection.userName,
             packages: connection.packages
         )
-        if let cached = processIdentityCache[key] {
+        if let cached = processIdentityCache.value(forKey: key) {
             return cached
         }
         let resolved = NativeProcessIdentityResolver.resolve(connection: connection)
-        if processIdentityCache.count >= 4096 {
-            processIdentityCache.removeAll(keepingCapacity: true)
-        }
-        processIdentityCache[key] = resolved
+        processIdentityCache.setValue(resolved, forKey: key)
         return resolved
     }
 

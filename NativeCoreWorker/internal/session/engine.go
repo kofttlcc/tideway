@@ -583,6 +583,9 @@ func (e *Engine) Reload(ctx context.Context, raw []byte, workingDir string, tunO
 	if _, err := e.stopLocked(ctx); err != nil {
 		return errors.Join(err, closeUnowned())
 	}
+	if e.fakeIPStorage != nil {
+		_ = e.fakeIPStorage.Flush()
+	}
 	debug.FreeOSMemory()
 
 	err := e.startLocked(ctx, raw, workingDir, tunOwner)
