@@ -484,8 +484,10 @@ package final class NativeRuntimeClient: @unchecked Sendable {
         try await control(NativeControl("tunStatus", sessionID: sessionID, operationID: operationID))
     }
 
-    package func tunHealth(operationID: UUID = UUID()) async throws -> NativeRuntimeReceipt {
-        try await control(NativeControl("tunHealth", sessionID: sessionID, operationID: operationID), timeout: 10)
+    package func tunHealth(operationID: UUID = UUID(), forcePFCheck: Bool = false) async throws -> NativeRuntimeReceipt {
+        var req = NativeControl("tunHealth", sessionID: sessionID, operationID: operationID)
+        req.forcePFCheck = forcePFCheck ? true : nil
+        return try await control(req, timeout: 10)
     }
 
     package func tunRepair(operationID: UUID = UUID()) async throws -> NativeRuntimeReceipt {

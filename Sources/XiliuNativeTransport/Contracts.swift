@@ -259,12 +259,13 @@ package struct NativeControl: Codable, Sendable {
     package var expectedRevision: NativeRuntimeRevision?
     package var script: NativeScriptRequest? = nil
     package var connectivityRequest: NativeNodeConnectivityRequest? = nil
+    package var forcePFCheck: Bool? = nil
     // Original receiver bytes, never encoded as a protocol field.
     package var originalReceivedBytes: Data? = nil
     private enum CodingKeys: String, CodingKey {
         case major, minor, tunConfirmation, command, sessionID, operationID, transferID, snapshotID, targetOperationID
         case metadataID, parentOperationID, declaredLength, declaredDigest, manifestDigest, descriptor, expectedRevision
-        case script, connectivityRequest
+        case script, connectivityRequest, forcePFCheck
     }
     package init(_ command: String, sessionID: UUID, operationID: UUID = UUID()) {
         self.command = command; self.sessionID = sessionID; self.operationID = operationID

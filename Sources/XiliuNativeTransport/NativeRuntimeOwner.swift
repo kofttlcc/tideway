@@ -720,7 +720,11 @@ package actor NativeRuntimeOwner {
                 result.stage = "tunStatus"
             case "tunHealth":
                 let tunWorkerID = (worker as? NativeTUNWorker)?.instanceID
-                let healthResponse = try await tunOrchestrator.queryHealth(sessionID: request.sessionID, worker: tunWorkerID)
+                let healthResponse = try await tunOrchestrator.queryHealth(
+                    sessionID: request.sessionID,
+                    worker: tunWorkerID,
+                    forcePFCheck: request.forcePFCheck == true
+                )
                 if let tunWorker = worker as? NativeTUNWorker,
                    healthResponse.health?.leaseActive == false,
                    await tunOrchestrator.settleWorkerIfConfirmedStopped(tunWorker, from: healthResponse) {

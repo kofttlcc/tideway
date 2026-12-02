@@ -165,7 +165,7 @@ package final class NativeTUNLink: @unchecked Sendable {
     private var invalidated = false
     private var _last: NativeTUNResponse?
     private var _lastFullRevalidationUptime: TimeInterval = 0
-    private static let fullRevalidationIntervalSeconds: TimeInterval = 60.0
+    private static let fullRevalidationIntervalSeconds: TimeInterval = 300.0
 
     package var generation: UUID? { stateLock.withLock { _generation } }
     package var isInvalidated: Bool { stateLock.withLock { invalidated } }
@@ -648,7 +648,7 @@ package final class NativeTUNWorker: NativeWorker, @unchecked Sendable {
             return
         }
         let nowUptime = ProcessInfo.processInfo.systemUptime
-        if snapshot.alive, let lastHB = snapshot.lastHB, (nowUptime - lastHB) < 2.0 {
+        if snapshot.alive, let lastHB = snapshot.lastHB, (nowUptime - lastHB) < 10.0 {
             return
         }
         do {
@@ -664,7 +664,7 @@ package final class NativeTUNWorker: NativeWorker, @unchecked Sendable {
                     lock.withLock { lastHeartbeatMaintenanceUptime = nowUptime }
                 }
                 let shouldRefreshDiag = lock.withLock {
-                    cached.alive && (lastDiagnosticsMaintenanceUptime == nil || (nowUptime - lastDiagnosticsMaintenanceUptime!) >= 15.0)
+                    cached.alive && (lastDiagnosticsMaintenanceUptime == nil || (nowUptime - lastDiagnosticsMaintenanceUptime!) >= 60.0)
                 }
                 if shouldRefreshDiag {
                     if let diag = try? await link.call("diagnostics", worker: instanceID).diagnostics {

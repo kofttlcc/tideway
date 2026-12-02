@@ -8,7 +8,7 @@
 | **下游依賴 (Downstream)** | `WP-06`（背景程序去 AppKit 與模組拆分）、`WP-13`（本機驗證）、`WP-14`（品牌重命名） |
 | **開發分支** | `feat/tideway-v21-upgrade` |
 | **標準 Commit Message** | `perf(daemon): shift TUN watchdog and helper loop to event-driven cadence with cached pfctl and openat trust revalidation (WP-05)` |
-| **當前狀態** | `PENDING` |
+| **當前狀態** | `DONE_REMOTE` |
 
 ---
 

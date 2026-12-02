@@ -95,12 +95,14 @@ package actor TUNOrchestratorClient {
         return try await link.call("status")
     }
 
-    package func queryHealth(sessionID: UUID, worker: UUID? = nil) async throws -> NativeTUNResponse {
+    package func queryHealth(sessionID: UUID, worker: UUID? = nil, forcePFCheck: Bool = false) async throws -> NativeTUNResponse {
         guard let contents = contentsURL else {
             throw NativeRuntimeFailure("tunUnavailable", "此版本未附帶 TUN helper")
         }
         let link = try await ensureConnectedLink(contents: contents, sessionID: sessionID)
-        return try await link.call("health", worker: worker ?? tunCoreInstance, timeout: 5)
+        return try await link.call("health", worker: worker ?? tunCoreInstance, timeout: 5) { req in
+            req.forcePFCheck = forcePFCheck ? true : nil
+        }
     }
 
     package func repairActiveTUN(sessionID: UUID, worker: UUID? = nil) async throws -> NativeTUNResponse {

@@ -77,11 +77,85 @@ package enum NativeLocalInstallation {
         }
 
         package func revalidate() throws {
-            for (path, identity) in identities {
-                let fd = try NativeLocalInstallation.protectedFD(URL(fileURLWithPath: path), directory: identity.directory)
-                defer { close(fd) }
-                guard try Identity(fd, directory: identity.directory) == identity else {
-                    throw NativeRuntimeFailure("localInstallationChanged", "本機安裝檔身分或內容 metadata 已改變；保留接管責任，禁止替代核心")
+            var dirFDs: [String: Int32] = [:]
+            defer {
+                for fd in dirFDs.values {
+                    close(fd)
+                }
+            }
+
+            let rootFD = open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard rootFD >= 0 else {
+                throw NativeRuntimeFailure("localPathUnavailable", "無法核對安裝祖先")
+            }
+            dirFDs["/"] = rootFD
+            try NativeLocalInstallation.validate(rootFD, directory: true)
+
+            func ensureValidatedDirectory(_ directoryPath: String) throws -> Int32 {
+                if let existing = dirFDs[directoryPath] {
+                    return existing
+                }
+                let url = URL(fileURLWithPath: directoryPath)
+                guard url.isFileURL,
+                      url.path == url.standardizedFileURL.path,
+                      !url.path.utf8.contains(0),
+                      url.path.utf8.count < Int(PATH_MAX) else {
+                    throw NativeRuntimeFailure("localPathInvalid", "本機安裝路徑不合法")
+                }
+                let parts = directoryPath.split(separator: "/")
+                var currentPath = ""
+                var parentFD = rootFD
+                for part in parts {
+                    let component = String(part)
+                    currentPath += "/" + component
+                    if let cached = dirFDs[currentPath] {
+                        parentFD = cached
+                        continue
+                    }
+                    let nextFD = openat(parentFD, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                    guard nextFD >= 0 else {
+                        throw NativeRuntimeFailure("localNotInstalled", "本機服務尚未安裝，或安裝路徑含連結／無法讀取")
+                    }
+                    dirFDs[currentPath] = nextFD
+                    try NativeLocalInstallation.validate(nextFD, directory: true)
+                    parentFD = nextFD
+                }
+                return parentFD
+            }
+
+            let sortedEntries = identities.sorted { lhs, rhs in
+                if lhs.value.directory != rhs.value.directory {
+                    return lhs.value.directory && !rhs.value.directory
+                }
+                return lhs.key.count < rhs.key.count
+            }
+
+            for (path, identity) in sortedEntries {
+                let url = URL(fileURLWithPath: path)
+                guard url.isFileURL,
+                      url.path == url.standardizedFileURL.path,
+                      !url.path.utf8.contains(0),
+                      url.path.utf8.count < Int(PATH_MAX) else {
+                    throw NativeRuntimeFailure("localPathInvalid", "本機安裝路徑不合法")
+                }
+                if identity.directory {
+                    let fd = try ensureValidatedDirectory(path)
+                    guard try Identity(fd, directory: true) == identity else {
+                        throw NativeRuntimeFailure("localInstallationChanged", "本機安裝檔身分或內容 metadata 已改變；保留接管責任，禁止替代核心")
+                    }
+                } else {
+                    let parentPath = url.deletingLastPathComponent().path
+                    let leafName = url.lastPathComponent
+                    let parentFD = try ensureValidatedDirectory(parentPath)
+                    let fd = openat(parentFD, leafName, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+                    guard fd >= 0 else {
+                        throw NativeRuntimeFailure("localNotInstalled", "本機服務尚未安裝，或安裝路徑含連結／無法讀取")
+                    }
+                    defer { close(fd) }
+                    try NativeLocalInstallation.validate(fd, directory: false)
+                    guard try Identity(fd, directory: false) == identity else {
+                        throw NativeRuntimeFailure("localInstallationChanged", "本機安裝檔身分或內容 metadata 已改變；保留接管責任，禁止替代核心")
+                    }
                 }
             }
         }
@@ -161,7 +235,7 @@ package enum NativeLocalInstallation {
         }
     }
 
-    private static func validate(_ fd: Int32, directory: Bool) throws {
+    fileprivate static func validate(_ fd: Int32, directory: Bool) throws {
         var value = stat()
         guard fstat(fd, &value) == 0, value.st_mode & S_IFMT == (directory ? S_IFDIR : S_IFREG) else {
             throw NativeRuntimeFailure("localPathUnsafe", "安裝項目型態不符")

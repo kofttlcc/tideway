@@ -5,9 +5,11 @@ import XiliuCore
 /// Persistent preferences controlling login auto-start, always-on crash takeover,
 /// and the periodic TUN watchdog.
 struct TidewayGuardianPreferences: Codable, Equatable, Sendable {
-    static let defaultWatchdogIntervalSeconds = 8
+    static let currentSchemaVersion = 2
+    static let legacyDefaultWatchdogIntervalSeconds = 8
+    static let defaultWatchdogIntervalSeconds = 60
     static let minWatchdogIntervalSeconds = 5
-    static let maxWatchdogIntervalSeconds = 60
+    static let maxWatchdogIntervalSeconds = 300
 
     var autoStartAtLoginAndEnableTUN: Bool = false
     var alwaysOnProxy: Bool = false
@@ -46,6 +48,7 @@ struct TidewayGuardianPreferences: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
+        case schemaVersion
         case autoStartAtLoginAndEnableTUN
         case alwaysOnProxy
         case watchdogEnabled
@@ -54,11 +57,29 @@ struct TidewayGuardianPreferences: Codable, Equatable, Sendable {
 
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedSchema = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
         autoStartAtLoginAndEnableTUN = try container.decodeIfPresent(Bool.self, forKey: .autoStartAtLoginAndEnableTUN) ?? false
         alwaysOnProxy = try container.decodeIfPresent(Bool.self, forKey: .alwaysOnProxy) ?? false
         watchdogEnabled = try container.decodeIfPresent(Bool.self, forKey: .watchdogEnabled) ?? true
-        let decodedInterval = try container.decodeIfPresent(Int.self, forKey: .watchdogIntervalSeconds) ?? Self.defaultWatchdogIntervalSeconds
-        watchdogIntervalSeconds = Self.clampWatchdogInterval(decodedInterval)
+        let rawInterval = try container.decodeIfPresent(Int.self, forKey: .watchdogIntervalSeconds)
+        if let rawInterval {
+            if decodedSchema < Self.currentSchemaVersion && rawInterval == Self.legacyDefaultWatchdogIntervalSeconds {
+                watchdogIntervalSeconds = Self.defaultWatchdogIntervalSeconds
+            } else {
+                watchdogIntervalSeconds = Self.clampWatchdogInterval(rawInterval)
+            }
+        } else {
+            watchdogIntervalSeconds = Self.defaultWatchdogIntervalSeconds
+        }
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(Self.currentSchemaVersion, forKey: .schemaVersion)
+        try container.encode(autoStartAtLoginAndEnableTUN, forKey: .autoStartAtLoginAndEnableTUN)
+        try container.encode(alwaysOnProxy, forKey: .alwaysOnProxy)
+        try container.encode(watchdogEnabled, forKey: .watchdogEnabled)
+        try container.encode(watchdogIntervalSeconds, forKey: .watchdogIntervalSeconds)
     }
 }
 

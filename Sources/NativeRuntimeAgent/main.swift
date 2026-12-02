@@ -20,7 +20,7 @@ import Darwin
         let termination = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
         termination.setEventHandler { Task { if await listener.owner.terminate(){exit(0)} } }; termination.resume()
         let maintenance = Task {
-            while !Task.isCancelled { try? await Task.sleep(for: .seconds(1)); await listener.owner.expireIdleTransfers(); await listener.owner.maintainNativeTUN(); await listener.owner.scriptCoreMaintenance() }
+            while !Task.isCancelled { try? await Task.sleep(for: .seconds(5)); await listener.owner.expireIdleTransfers(); await listener.owner.maintainNativeTUN(); await listener.owner.scriptCoreMaintenance() }
         }
         withExtendedLifetime((termination, maintenance)) { listener.resume() }
     }

@@ -904,9 +904,9 @@ import XiliuNativeTransport
         }
     }
 
-    func tunHealth() async throws -> NativeRuntimeReceipt {
+    func tunHealth(forcePFCheck: Bool = false) async throws -> NativeRuntimeReceipt {
         let client = try await connection()
-        let result = try await client.tunHealth()
+        let result = try await client.tunHealth(forcePFCheck: forcePFCheck)
         applyObservedTUNHealth(result)
         return result
     }

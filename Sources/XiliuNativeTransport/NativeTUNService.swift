@@ -276,6 +276,23 @@ package actor NativeTUNService {
     private var lastTickWallTime: Date
     private var wakeGraceUntilUptime: TimeInterval
     private var lastPeerAlivePreservedLogUptime: TimeInterval?
+    package nonisolated static let pfAnchorCacheTTLSeconds: TimeInterval = 300.0
+    package nonisolated static let workerObserveFallbackSeconds: TimeInterval = 30.0
+
+    private struct PFAnchorCacheEntry {
+        let workerID: UUID
+        let utunName: String
+        let intact: Bool
+        let checkedUptime: TimeInterval
+    }
+
+    private var pfAnchorCache: PFAnchorCacheEntry?
+    private var lastWorkerObservedUptime: TimeInterval = 0
+    private var routeDirty: Bool = true
+    private var workerExitSource: DispatchSourceProcess?
+    private var routeMonitorSource: DispatchSourceRead?
+    private var routeMonitorFD: Int32 = -1
+    private var routeDebounceTask: Task<Void, Never>?
     private var admission: NativeTUNAdmission?
     private var stopTask: Task<Void, Never>?
 
@@ -579,9 +596,108 @@ package actor NativeTUNService {
             snap.appliedRoutes = journal?.applied ?? []
             snap.workerPID = record.worker?.pid
             snap.workerInstanceID = record.worker?.instanceID
-            recoverySnapshot = snap
-            try? network.saveRecoverySnapshot(snap)
+            if snap != recoverySnapshot {
+                recoverySnapshot = snap
+                try? network.saveRecoverySnapshot(snap)
+            }
         }
+    }
+
+    private func armKernelEventMonitors(for worker: any NativeWorker) {
+        disarmKernelEventMonitors()
+        let pid = worker.receipt().pid
+        let workerID = worker.instanceID
+
+        // 1. kqueue EVFILT_PROC (NOTE_EXIT) — immediate worker exit detection (<10ms).
+        if pid > 0 {
+            let procSource = DispatchSource.makeProcessSource(
+                identifier: pid,
+                eventMask: .exit,
+                queue: DispatchQueue.global(qos: .utility)
+            )
+            procSource.setEventHandler { [weak self] in
+                Task { await self?.handleObservedWorkerExitEvent(workerID: workerID) }
+            }
+            procSource.resume()
+            workerExitSource = procSource
+        }
+
+        // 2. Non-blocking PF_ROUTE raw socket — marks routeDirty on OS route/interface/address changes.
+        let fd = Darwin.socket(PF_ROUTE, SOCK_RAW, 0)
+        if fd >= 0 {
+            _ = Darwin.fcntl(fd, F_SETFD, FD_CLOEXEC)
+            let flags = Darwin.fcntl(fd, F_GETFL, 0)
+            if flags >= 0 {
+                _ = Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+            }
+            routeMonitorFD = fd
+            let rSource = DispatchSource.makeReadSource(
+                fileDescriptor: fd,
+                queue: DispatchQueue.global(qos: .utility)
+            )
+            // Stable BSD/Darwin <net/route.h> rtm_type constants:
+            // RTM_ADD(0x01), RTM_DELETE(0x02), RTM_CHANGE(0x03), RTM_NEWADDR(0x0c), RTM_DELADDR(0x0d), RTM_IFINFO(0x0e).
+            let relevantTypes: Set<UInt8> = [0x01, 0x02, 0x03, 0x0c, 0x0d, 0x0e]
+            rSource.setEventHandler { [weak self] in
+                var buf = [UInt8](repeating: 0, count: 4096)
+                var relevant = false
+                while true {
+                    let n = Darwin.read(fd, &buf, buf.count)
+                    if n <= 0 { break }
+                    if n >= 4, relevantTypes.contains(buf[3]) {
+                        relevant = true
+                    }
+                }
+                if relevant {
+                    Task { await self?.markRouteChangedFromKernel() }
+                }
+            }
+            rSource.setCancelHandler {
+                Darwin.close(fd)
+            }
+            rSource.resume()
+            routeMonitorSource = rSource
+        }
+    }
+
+    private func disarmKernelEventMonitors() {
+        routeDebounceTask?.cancel()
+        routeDebounceTask = nil
+        workerExitSource?.cancel()
+        workerExitSource = nil
+        if let source = routeMonitorSource {
+            routeMonitorSource = nil
+            routeMonitorFD = -1
+            source.cancel()
+        } else if routeMonitorFD >= 0 {
+            Darwin.close(routeMonitorFD)
+            routeMonitorFD = -1
+        }
+    }
+
+    private func handleObservedWorkerExitEvent(workerID: UUID) async {
+        guard recovered, !busy, !stopping else { return }
+        guard let worker = activeWorker, worker.instanceID == workerID else { return }
+        if !worker.running {
+            await tick()
+        }
+    }
+
+    private func markRouteChangedFromKernel() {
+        routeDirty = true
+        pfAnchorCache = nil
+        guard routeDebounceTask == nil else { return }
+        routeDebounceTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self else { return }
+            await self.handleDebouncedRouteChange()
+        }
+    }
+
+    private func handleDebouncedRouteChange() async {
+        routeDebounceTask = nil
+        guard recovered, !busy, !stopping, activeWorker?.running == true else { return }
+        await tick()
     }
 
     package func tick() async {
@@ -592,6 +708,8 @@ package actor NativeTUNService {
         lastTickUptime = nowUptime
         lastTickWallTime = nowWall
         if sleepJump > 5.0 {
+            pfAnchorCache = nil
+            routeDirty = true
             wakeGraceUntilUptime = max(wakeGraceUntilUptime, nowUptime + 20.0)
             diagnosticLog.record(
                 event: "sleep_wake_detected",
@@ -606,23 +724,29 @@ package actor NativeTUNService {
         }
         guard !busy else { return }
         if let worker = activeWorker, worker.running {
-            do {
-                try observeWorker()
-            } catch {
-                if !busy {
-                    let failure = Self.extractFailure(error)
-                    let workerDiag = worker.diagnostics
-                    let workerPID = worker.receipt().pid
-                    diagnosticLog.record(
-                        event: "worker_anomaly",
-                        outcome: "utun_observation_failed",
-                        code: failure.code,
-                        message: failure.message,
-                        details: [("worker_pid", String(workerPID))],
-                        stderrTail: workerDiag,
-                        at: wallClock()
-                    )
-                    await stopLease(reason: "utun observation failed: \(error)")
+            let shouldObserveRoutes = routeDirty
+                || (nowUptime - lastWorkerObservedUptime) >= Self.workerObserveFallbackSeconds
+            if shouldObserveRoutes {
+                do {
+                    try observeWorker()
+                    routeDirty = false
+                    lastWorkerObservedUptime = nowUptime
+                } catch {
+                    if !busy {
+                        let failure = Self.extractFailure(error)
+                        let workerDiag = worker.diagnostics
+                        let workerPID = worker.receipt().pid
+                        diagnosticLog.record(
+                            event: "worker_anomaly",
+                            outcome: "utun_observation_failed",
+                            code: failure.code,
+                            message: failure.message,
+                            details: [("worker_pid", String(workerPID))],
+                            stderrTail: workerDiag,
+                            at: wallClock()
+                        )
+                        await stopLease(reason: "utun observation failed: \(error)")
+                    }
                 }
             }
             if !busy, activeWorker != nil, let ownerID = owner {
@@ -936,6 +1060,9 @@ package actor NativeTUNService {
         var workerExitStatus: Int32?
         var workerStderrTail: String?
 
+        disarmKernelEventMonitors()
+        pfAnchorCache = nil
+        routeDirty = true
         clearVerifiedCheck()
         owner = nil
         upload = nil
@@ -1131,22 +1258,64 @@ package actor NativeTUNService {
                         lastHeartbeatUptime = nowUptime
                     }
                     let utunName = journal?.ownedInterface?.name ?? recoverySnapshot?.utunName
+                    let activeWorkerID = activeWorker?.instanceID
+
+                    // Check Layers 1-5 (fast local syscalls) before deciding whether to spawn /sbin/pfctl.
+                    let preCheck = buildHealthReport(
+                        nowUptime: nowUptime,
+                        pfAnchorIntactOverride: true
+                    )
+                    let layers1To5Drift = preCheck.report.networkScopeChanged
+                        || !preCheck.report.routesIntact
+                        || !preCheck.report.utunInterfaceUp
+                        || !preCheck.report.utunAddressMatched
+                        || !preCheck.report.dnsIntact
+
                     let pfAnchorIntact: Bool
                     if let utunName, !utunName.isEmpty {
-                        pfAnchorIntact = await network.inspectPFAnchorAsync(utunName: utunName)
+                        let canUseCache = request.forcePFCheck != true
+                            && !layers1To5Drift
+                            && nowUptime >= wakeGraceUntilUptime
+                            && pfAnchorCache != nil
+                            && pfAnchorCache!.workerID == activeWorkerID
+                            && pfAnchorCache!.utunName == utunName
+                            && pfAnchorCache!.intact == true
+                            && (nowUptime - pfAnchorCache!.checkedUptime) < Self.pfAnchorCacheTTLSeconds
+                        if canUseCache {
+                            pfAnchorIntact = true
+                        } else {
+                            let livePF = await network.inspectPFAnchorAsync(utunName: utunName)
+                            if let activeWorkerID {
+                                pfAnchorCache = PFAnchorCacheEntry(
+                                    workerID: activeWorkerID,
+                                    utunName: utunName,
+                                    intact: livePF,
+                                    checkedUptime: uptimeClock()
+                                )
+                            }
+                            pfAnchorIntact = livePF
+                        }
                     } else {
                         pfAnchorIntact = false
                     }
-                    let evaluated = buildHealthReport(
-                        nowUptime: uptimeClock(),
-                        pfAnchorIntactOverride: pfAnchorIntact
-                    )
-                    result.health = evaluated.report
-                    result.stage = evaluated.stage
+
+                    var finalReport = preCheck.report
+                    finalReport.pfAnchorIntact = pfAnchorIntact
+                    if !pfAnchorIntact {
+                        if let existing = finalReport.detail, !existing.isEmpty {
+                            finalReport.detail = existing + "; pfAnchorMissing"
+                        } else {
+                            finalReport.detail = "pfAnchorMissing"
+                        }
+                    }
+                    result.health = finalReport
+                    result.stage = finalReport.isFullyHealthy ? "active" : (journal?.phase == "active" || activeWorker != nil ? "degraded" : (journal?.phase ?? "idle"))
 
                 case "wakeNotify":
                     let nowUptime = uptimeClock()
                     let nowWall = wallClock()
+                    pfAnchorCache = nil
+                    routeDirty = true
                     wakeGraceUntilUptime = max(wakeGraceUntilUptime, nowUptime + 20.0)
                     if owner == peer.id,
                        activeWorker?.running == true,
@@ -1196,6 +1365,14 @@ package actor NativeTUNService {
                     lastHeartbeatUptime = uptimeClock()
 
                     let pfOKAfterRepair = await network.inspectPFAnchorAsync(utunName: utun.name)
+                    pfAnchorCache = PFAnchorCacheEntry(
+                        workerID: worker.instanceID,
+                        utunName: utun.name,
+                        intact: pfOKAfterRepair,
+                        checkedUptime: uptimeClock()
+                    )
+                    routeDirty = false
+                    lastWorkerObservedUptime = uptimeClock()
                     var freshHealth = network.auditActiveState(
                         journal: repairedJournal,
                         workerPID: worker.receipt().pid,
@@ -1492,7 +1669,17 @@ package actor NativeTUNService {
 
                         _ = startedWorker
                         await network.flushSystemDNSCacheAsync()
-                        lastHeartbeatUptime = uptimeClock()
+                        let startedUptime = uptimeClock()
+                        lastHeartbeatUptime = startedUptime
+                        lastWorkerObservedUptime = startedUptime
+                        routeDirty = false
+                        pfAnchorCache = PFAnchorCacheEntry(
+                            workerID: startedWorker.instanceID,
+                            utunName: actual.name,
+                            intact: true,
+                            checkedUptime: startedUptime
+                        )
+                        armKernelEventMonitors(for: startedWorker)
                         result.stage = "effective"
                         result.executionBinding = startedWorker.executionBinding()
                         diagnosticLog.record(
@@ -1720,7 +1907,16 @@ package actor NativeTUNService {
                         recoverySnapshot = snapshot
 
                         await network.flushSystemDNSCacheAsync()
-                        lastHeartbeatUptime = uptimeClock()
+                        let reloadedUptime = uptimeClock()
+                        lastHeartbeatUptime = reloadedUptime
+                        lastWorkerObservedUptime = reloadedUptime
+                        routeDirty = false
+                        pfAnchorCache = PFAnchorCacheEntry(
+                            workerID: sessionWorker.instanceID,
+                            utunName: reloadedInterface.name,
+                            intact: true,
+                            checkedUptime: reloadedUptime
+                        )
                         result.stage = "effective"
                         result.executionBinding = sessionWorker.executionBinding()
                         diagnosticLog.record(
@@ -1786,7 +1982,12 @@ package actor NativeTUNService {
                     lastHeartbeatUptime = uptimeClock()
                     switch request.command {
                     case "heartbeat":
-                        try observeWorker()
+                        let nowUptime = uptimeClock()
+                        if routeDirty || (nowUptime - lastWorkerObservedUptime) >= Self.workerObserveFallbackSeconds {
+                            try observeWorker()
+                            routeDirty = false
+                            lastWorkerObservedUptime = nowUptime
+                        }
                         result.stage = "active"
                     case "listeners":
                         result.sockets = try await worker.ownedTCPListeners().map(NativeTUNWire.socket)
@@ -2118,7 +2319,7 @@ package final class NativeTUNServiceListener: NSObject, NSXPCListenerDelegate, @
         Task { await owner.recover() }
         let maintenance = Task {
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
+                try? await Task.sleep(for: .seconds(15))
                 await owner.tick()
             }
         }

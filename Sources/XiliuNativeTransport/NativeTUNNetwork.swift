@@ -1146,6 +1146,7 @@ package final class NativeTUNNetwork: @unchecked Sendable {
 
     package func observe(_ input: NativeTUNJournal) throws -> NativeTUNJournal {
         var value = input
+        var mutated = false
         let keys = Set(value.plan.routes.map(\.key))
         let current = try NativeTUNRoute.snapshot()
         for item in current where keys.contains(item.key) {
@@ -1155,16 +1156,20 @@ package final class NativeTUNNetwork: @unchecked Sendable {
                 if !value.applied.contains(where: { $0.identity == item.identity }) {
                     value.applied.removeAll { $0.key == item.key }
                     value.applied.append(item)
+                    mutated = true
                 }
             } else if !value.applied.contains(where: { $0.identity == item.identity })
                 && !value.before.contains(where: { $0.identity == item.identity }) {
                 if !value.external.contains(where: { $0.identity == item.identity }) {
                     value.external.removeAll { $0.key == item.key }
                     value.external.append(item)
+                    mutated = true
                 }
             }
         }
-        try save(value)
+        if mutated || lastSavedDigest == nil || value.ownedInterface != input.ownedInterface || value.worker?.pid != input.worker?.pid {
+            try save(value)
+        }
         return value
     }
 

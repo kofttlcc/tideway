@@ -100,7 +100,7 @@ struct TidewayWatchdogAndLaunchAgentTests {
         #expect(defaults.autoStartAtLoginAndEnableTUN == false)
         #expect(defaults.alwaysOnProxy == false)
         #expect(defaults.watchdogEnabled == true)
-        #expect(defaults.watchdogIntervalSeconds == 8)
+        #expect(defaults.watchdogIntervalSeconds == 60)
         #expect(defaults.effectiveWatchdogEnabled == true)
         #expect(defaults.enforcesPureTUN == false)
         #expect(store.loadEvents().isEmpty)
@@ -117,7 +117,7 @@ struct TidewayWatchdogAndLaunchAgentTests {
         #expect(custom.enforcesPureTUN == true)
 
         custom.watchdogIntervalSeconds = 999
-        #expect(custom.watchdogIntervalSeconds == 60)
+        #expect(custom.watchdogIntervalSeconds == 300)
 
         try store.savePreferences(custom)
         let reloaded = store.loadPreferences()

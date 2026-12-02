@@ -104,6 +104,7 @@ final class TidewayTUNWatchdogCoordinator: ObservableObject, CustomReflectable, 
         var onPureTUNEnforced: @MainActor () -> Void
         var refreshManagementReady: (@MainActor () async -> Bool)? = nil
         var lastFailureDetail: (@MainActor () -> String?)? = nil
+        var queryHealthWithOptions: (@MainActor (_ forcePFCheck: Bool) async throws -> NativeTUNHealthReport)? = nil
     }
 
     static let backoffScheduleSeconds: [TimeInterval] = [3, 8, 20, 45, 120]
@@ -417,6 +418,13 @@ final class TidewayTUNWatchdogCoordinator: ObservableObject, CustomReflectable, 
                 return coordinator.bannerMessage
                     ?? coordinator.workspace.runtime.failure
                     ?? coordinator.workspace.runtime.tunInstallation.failure
+            },
+            queryHealthWithOptions: { [weak coordinator] forcePF in
+                guard let coordinator else {
+                    throw NativeRuntimeFailure("unavailable", "協調器不可用")
+                }
+                let receipt = try await coordinator.workspace.runtime.tunHealth(forcePFCheck: forcePF)
+                return Self.extractHealthReport(from: receipt)
             }
         )
     }
@@ -846,6 +854,7 @@ final class TidewayTUNWatchdogCoordinator: ObservableObject, CustomReflectable, 
         isSystemAsleep = true
         lifecycle.setDebounceTask(nil)
         recordEvent(kind: "systemWillSleep", severity: .info, summary: "系統即將休眠，暫停看門狗定期巡檢")
+        reconcilePeriodicLoop()
     }
 
     func handleSystemDidWake() {
@@ -858,6 +867,7 @@ final class TidewayTUNWatchdogCoordinator: ObservableObject, CustomReflectable, 
         wakeRebuildPerformedInCurrentCycle = false
         nextRetryAllowedAt = nil
         recordEvent(kind: "systemDidWake", severity: .info, summary: "系統已喚醒，準備執行 TUN 6 層健檢與恢復")
+        reconcilePeriodicLoop()
 
         Task { @MainActor [weak self] in
             guard let self, !self.terminated else { return }
@@ -891,6 +901,7 @@ final class TidewayTUNWatchdogCoordinator: ObservableObject, CustomReflectable, 
             if wasAvailable {
                 recordEvent(kind: "networkOffline", severity: .info, summary: "偵測到實體網路中斷，暫停看門狗重試")
             }
+            reconcilePeriodicLoop()
             return
         }
 
@@ -907,6 +918,7 @@ final class TidewayTUNWatchdogCoordinator: ObservableObject, CustomReflectable, 
                 scheduleDebouncedAudit(delaySeconds: delay, trigger: trigger)
             }
         }
+        reconcilePeriodicLoop()
     }
 
     func handleObservationChannelDisconnected(code: String?) {
@@ -1048,7 +1060,12 @@ final class TidewayTUNWatchdogCoordinator: ObservableObject, CustomReflectable, 
 
         let healthReport: NativeTUNHealthReport
         do {
-            healthReport = try await environment.queryHealth()
+            let forcePF = (trigger != .periodic)
+            if let queryWithOptions = environment.queryHealthWithOptions {
+                healthReport = try await queryWithOptions(forcePF)
+            } else {
+                healthReport = try await environment.queryHealth()
+            }
         } catch {
             healthReport = NativeTUNHealthReport(
                 helperReachable: false,
@@ -1549,7 +1566,10 @@ final class TidewayTUNWatchdogCoordinator: ObservableObject, CustomReflectable, 
 
     private func reconcilePeriodicLoop() {
         guard systemMonitorsInstalled, !terminated else { return }
-        guard preferences.effectiveWatchdogEnabled else {
+        guard preferences.effectiveWatchdogEnabled,
+              !isSystemAsleep,
+              isPhysicalNetworkAvailable,
+              shouldKeepTUNRunning || pendingAutoStartOnNetworkReady else {
             lifecycle.stopPeriodicTask()
             return
         }

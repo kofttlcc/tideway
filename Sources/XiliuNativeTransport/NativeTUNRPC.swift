@@ -12,6 +12,7 @@ package struct NativeTUNRequest:Codable,Sendable {
     var digest:String?,length:Int?,offset:Int?,data:Data?,listeners:[NativeListenerExpectation]?
     var sockets:[Data]?,localHost:String?,localPort:UInt16?,remoteHost:String?
     package var connectivityRequest: NativeNodeConnectivityRequest? = nil
+    package var forcePFCheck: Bool? = nil
     init(_ command:String,session:UUID){self.command=command;self.session=session}
 }
 package struct NativeTUNHealthReport: Codable, Equatable, Sendable {
