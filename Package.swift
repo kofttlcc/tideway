@@ -1,5 +1,13 @@
 // swift-tools-version: 6.0
 import PackageDescription
+
+let releaseSwiftSettings: [SwiftSetting] = [
+    .unsafeFlags(["-Osize"], .when(configuration: .release)),
+]
+let releaseExecutableLinkerSettings: [LinkerSetting] = [
+    .unsafeFlags(["-Wl,-dead_strip"], .when(configuration: .release)),
+]
+
 let package = Package(
     name: "Xiliu", platforms: [.macOS(.v13)],
     products: [
@@ -15,32 +23,66 @@ let package = Package(
         .target(name: "ProcessIdentityBridge", publicHeadersPath: "include", linkerSettings: [.linkedLibrary("bsm")]),
         .target(name: "NativeListenerBridge", publicHeadersPath: "include"),
         .target(name: "NativeRouteBridge", publicHeadersPath: "include"),
-        .target(name: "TidewayDaemonCore", dependencies: ["ProcessIdentityBridge"]),
+        .target(
+            name: "TidewayDaemonCore",
+            dependencies: ["ProcessIdentityBridge"],
+            swiftSettings: releaseSwiftSettings
+        ),
         .target(
             name: "XiliuCore",
             dependencies: ["TidewayDaemonCore", "CurlBridge", "ProcessIdentityBridge"],
+            swiftSettings: releaseSwiftSettings,
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),
-        .target(name: "XiliuNativeDocument"),
+        .target(
+            name: "XiliuNativeDocument",
+            swiftSettings: releaseSwiftSettings
+        ),
         .target(
             name: "TidewayTUNCore",
             dependencies: ["TidewayDaemonCore", "ProcessIdentityBridge", "NativeListenerBridge", "NativeRouteBridge"],
+            swiftSettings: releaseSwiftSettings,
             linkerSettings: [.linkedFramework("SystemConfiguration"), .linkedFramework("CoreFoundation")]
         ),
         .target(
             name: "XiliuNativeTransport",
             dependencies: ["TidewayTUNCore", "XiliuCore", "XiliuNativeDocument", "NativeListenerBridge", "NativeRouteBridge"],
+            swiftSettings: releaseSwiftSettings,
             linkerSettings: [.linkedFramework("SystemConfiguration"), .linkedFramework("CoreFoundation"), .linkedFramework("IOKit")]
         ),
-        .executableTarget(name: "NativeRuntimeAgent", dependencies: ["XiliuNativeTransport"]),
-        .executableTarget(name: "NativeTUNHelper", dependencies: ["TidewayTUNCore"]),
-        .target(name: "XiliuNativeValidation", dependencies: ["XiliuNativeDocument"]),
-        .target(name: "XiliuNativeUI", dependencies: ["XiliuNativeDocument", "XiliuNativeValidation"]),
-        .executableTarget(name: "XiliuApp", dependencies: ["XiliuCore", "XiliuNativeUI", "XiliuNativeDocument", "XiliuNativeTransport"]),
+        .executableTarget(
+            name: "NativeRuntimeAgent",
+            dependencies: ["XiliuNativeTransport"],
+            swiftSettings: releaseSwiftSettings,
+            linkerSettings: releaseExecutableLinkerSettings
+        ),
+        .executableTarget(
+            name: "NativeTUNHelper",
+            dependencies: ["TidewayTUNCore"],
+            swiftSettings: releaseSwiftSettings,
+            linkerSettings: releaseExecutableLinkerSettings
+        ),
+        .target(
+            name: "XiliuNativeValidation",
+            dependencies: ["XiliuNativeDocument"],
+            swiftSettings: releaseSwiftSettings
+        ),
+        .target(
+            name: "XiliuNativeUI",
+            dependencies: ["XiliuNativeDocument", "XiliuNativeValidation"],
+            swiftSettings: releaseSwiftSettings
+        ),
+        .executableTarget(
+            name: "XiliuApp",
+            dependencies: ["XiliuCore", "XiliuNativeUI", "XiliuNativeDocument", "XiliuNativeTransport"],
+            swiftSettings: releaseSwiftSettings,
+            linkerSettings: releaseExecutableLinkerSettings
+        ),
         .executableTarget(
             name: "ScriptWorker",
             dependencies: [],
-            linkerSettings: [.linkedFramework("JavaScriptCore")]
+            swiftSettings: releaseSwiftSettings,
+            linkerSettings: [.linkedFramework("JavaScriptCore")] + releaseExecutableLinkerSettings
         ),
         .target(name: "XiliuTestSupport", path: "Tests/XiliuTestSupport"),
         .testTarget(name: "XiliuNativeDocumentTests", dependencies: ["XiliuNativeDocument"]),

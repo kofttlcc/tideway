@@ -289,7 +289,12 @@ struct NativeOverlayRuntimeConfiguration {
         let model=try await workspace.overlayValueEditor(bytes:bytes,from:originalEditor)
         guard owner==epoch,workspace.editor===originalEditor,try identity(manifest:workspace.activeManifest)==original else{throw NativeUIFailure.stale}
         if let id,let patch=selected.patches.first(where:{$0.id==id}),patch.action == .appendElement {
-            payloadPointer=patch.pointer+"/"+String(model.rows(for:try model.unique(patch.pointer)).count-1)
+            let arrayRef = try model.unique(patch.pointer)
+            let arrayCount: Int = {
+                guard case .array(let items) = try? model.snapshot?.value(arrayRef) else { return 1 }
+                return max(1, items.count)
+            }()
+            payloadPointer = patch.pointer + "/" + String(arrayCount - 1)
         }
         if let ref=try? model.unique(payloadPointer){model.selectedID=ref.entryOrElementID}
         editingPatchID=id;valueEditor=model;status="在完整原生結構表單編輯值；完成後保存明確 patch"

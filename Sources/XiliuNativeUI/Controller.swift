@@ -4,60 +4,6 @@ import XiliuNativeDocument
 import XiliuNativeValidation
 
 package enum NativeUIFailure: Error, Sendable { case noDocument, noSelection, invalidToken, ambiguous, stale, busy, catalog(String) }
-package enum NativeFieldKind: String, CaseIterable, Identifiable, Sendable {
-    case string, number, bool, object, array, null
-    package var id: String { rawValue }
-    package var label: String {
-        switch self { case .string:"文字"; case .number:"精確數值"; case .bool:"布林"; case .object:"物件"; case .array:"陣列"; case .null:"null" }
-    }
-    package func token(_ text: String = "") throws -> Data {
-        switch self {
-        case .string: return try JSONEncoder().encode(text)
-        case .object: return Data("{}".utf8)
-        case .array: return Data("[]".utf8)
-        case .null: return Data("null".utf8)
-        case .bool:
-            guard ["true","false"].contains(text) else { throw NativeUIFailure.invalidToken }
-            return Data(text.utf8)
-        case .number:
-            let source = NativeByteSource(Data(text.utf8)); let parsed = NativeDocumentParser.parse(source)
-            guard let doc = parsed.document, doc.nodes[doc.rootIndex].kind == .number,
-                doc.nodes[doc.rootIndex].span.count == source.count else { throw NativeUIFailure.invalidToken }
-            return source.bytes
-        }
-    }
-}
-package struct NativeFormRow: Identifiable, Sendable {
-    package let id: UInt64; package let ref: NativeNodeReference; package let key: String
-    package let path: String; package let kind: NativeValueKind; package let summary: String
-    package let occurrence: Int; package let duplicate: Bool
-    package let masked: Bool;package let sensitivity: String
-}
-package struct NativeDiffRow: Identifiable, Sendable {
-    package let id: Int; package let offset: String; package let before: String; package let after: String
-}
-package struct NativeFormInput: Sendable, Equatable {
-    package let nodeID: UInt64
-    package var kind: NativeFieldKind
-    package var text: String
-    package var stringToken: Bool
-    package static func == (lhs: Self,rhs: Self) -> Bool {
-        lhs.nodeID==rhs.nodeID && lhs.kind==rhs.kind && lhs.stringToken==rhs.stringToken && Data(lhs.text.utf8)==Data(rhs.text.utf8)
-    }
-}
-package struct NativeOperationInputID: Hashable, Sendable {
-    package let documentID: UUID
-    package let mode: String
-    package let nodeID: UInt64
-    package let catalogID: String
-    package let context: Data // exact UTF-8 identity, without Unicode normalization
-}
-package struct NativeOperationInput: Sendable {
-    package var kind: NativeFieldKind
-    package var text: String
-    package var serial: UInt64
-    package init(kind: NativeFieldKind,text: String,serial: UInt64){self.kind=kind;self.text=text;self.serial=serial}
-}
 
 /// The same commands drive the product form, preview host and checks.
 @MainActor package final class NativeEditorController: ObservableObject, CustomReflectable, CustomDebugStringConvertible {
@@ -77,18 +23,11 @@ package struct NativeOperationInput: Sendable {
     @Published package var validationStatus = "尚未驗證目前草稿"
     @Published package var validationRunning = false
     @Published package var validationPreparing = false
-    @Published package var validationBranchID: Int?
-    @Published package var validationLocation: NativeValidationUILocation?
-    @Published package var validationNavigationEpoch: UInt64 = 0
     package var validationContext: NativeValidationContext?
     package var schemaOnlyValidationContext: NativeValidationContext?
     package var validationPolicy=NativeValidationPolicy(targetOS:"darwin")
     package var validationCancellation: NativeCancellation?
     package var validationEpoch: UInt64 = 0
-    @Published package private(set) var formInputs: [UInt64:NativeFormInput] = [:]
-    @Published package private(set) var operationInputs: [NativeOperationInputID:NativeOperationInput] = [:]
-    @Published package private(set) var selectedAddKeys: [UInt64:Data] = [:]
-    @Published package private(set) var inputDiscardEpoch: UInt64 = 0
     @Published package private(set) var metadata: NativeMetadataDraft?
     @Published package private(set) var saving = false
     @Published package private(set) var loading = false
@@ -111,8 +50,6 @@ package struct NativeOperationInput: Sendable {
     private var loadEpoch: UInt64 = 0
     private var documentEpoch: UInt64 = 0
     private var previewEpoch: UInt64 = 0
-    private var pendingOperationInput: (operationID: UUID,id: NativeOperationInputID,serial: UInt64)?
-    private var inputSerial: UInt64 = 0
     package var onInteraction: ((String) -> Void)?
     package init() {}
     package var activeCoreTag: String { NativeValidationSchemaPin.fixed.coreTag }
@@ -300,7 +237,6 @@ package struct NativeOperationInput: Sendable {
     package var draftStatus: String {
         guard let s = snapshot else { return "尚未載入文件" }
         if pendingPreview != nil{return "變更待確認 · 尚未寫入草稿"}
-        if hasUnpreviewedInputs{return "表單輸入待預覽 · \(formInputs.count+operationInputs.count) 個欄位／操作"}
         switch s.state {
         case .syntaxValid:
             return s.source.digest == s.savedSource.digest && s.revision.savedRevision > 0 ? "已儲存 · 核心未驗證" : "草稿 · 語法有效，核心未驗證"
@@ -361,47 +297,9 @@ package struct NativeOperationInput: Sendable {
             metadata?.productData?.overlayState?.confirmation=nil;metadata?.productData?.overlayResources=nil
         }
         snapshot=incoming
-        reconcileInputs()
     }
     package func clearError() { error = nil }
-    package func input(_ ref: NativeNodeReference) -> NativeFormInput {
-        guard ref.documentID==snapshot?.revision.documentID else{return .init(nodeID:ref.entryOrElementID,kind:.string,text:"",stringToken:false)}
-        if let existing=formInputs[ref.entryOrElementID]{return existing}
-        let live=snapshot.flatMap{s in s.document.flatMap{d in d.nodes.firstIndex(where:{$0.id==ref.entryOrElementID}).flatMap{try? d.reference(at:$0,documentID:s.revision.documentID,generation:s.revision.draftGeneration)}}}
-        let value=live.flatMap{try? snapshot?.value($0)}
-        let kind=NativeFieldKind(rawValue:value?.kind.rawValue ?? "string") ?? .string
-        var text=value.map{summary($0)} ?? "";var token=false
-        if case .string(let v)=value,v.scalarValue==nil{token=true;text=String(decoding:v.rawToken,as:UTF8.self)}
-        return .init(nodeID:ref.entryOrElementID,kind:kind,text:text,stringToken:token)
-    }
-    package func stageInput(_ ref: NativeNodeReference,text: String? = nil,kind: NativeFieldKind? = nil,stringToken: Bool? = nil) {
-        guard !loading else{report(NativeUIFailure.busy);return}
-        guard ref.documentID==snapshot?.revision.documentID,snapshot?.document?.nodes.contains(where:{$0.id==ref.entryOrElementID})==true else{report(NativeUIFailure.stale);return}
-        var next=input(ref)
-        if let text{next.text=text}
-        if let kind{next.kind=kind}
-        if let stringToken,stringToken != next.stringToken {
-            if stringToken{next.text=String(decoding:(try? JSONEncoder().encode(next.text)) ?? Data(),as:UTF8.self)}
-            else {
-                let parsed=NativeDocumentParser.parse(.init(Data(next.text.utf8)))
-                if let d=parsed.document,let r=try? d.reference(at:d.rootIndex,documentID:UUID.zero,generation:0),case .string(let v)=try? d.value(r,documentID:UUID.zero,generation:0),let scalar=v.scalarValue{next.text=scalar}
-                else{report(NativeUIFailure.catalog("Unicode token cannot be represented as plain scalar text"));return}
-            }
-            next.stringToken=stringToken
-        }
-        formInputs[ref.entryOrElementID]=next;reconcileInputs();record("stage input node \(ref.entryOrElementID)")
-    }
-    private func reconcileInputs() {
-        guard let s=snapshot,let d=s.document else{return}
-        for (id,input) in formInputs {
-            guard let i=d.nodes.firstIndex(where:{$0.id==id}),let ref=try? d.reference(at:i,documentID:s.revision.documentID,generation:s.revision.draftGeneration),let value=try? s.value(ref) else{continue}
-            let wanted:Data?
-            if input.kind == .string,input.stringToken{wanted=Data(input.text.utf8)}else{wanted=try? input.kind.token(input.text)}
-            if let wanted,let original=try? s.source.data(in:d.nodes[i].span),wanted==original{formInputs.removeValue(forKey:id)}
-            else if !input.stringToken,value.kind.rawValue==input.kind.rawValue,Data(summary(value).utf8)==Data(input.text.utf8){formInputs.removeValue(forKey:id)}
-        }
-    }
-    package var hasUnpreviewedInputs: Bool {!formInputs.isEmpty || !operationInputs.isEmpty}
+    package var hasUnpreviewedInputs: Bool { false }
     /// Product file transitions use this read-only state; Preview commands keep
     /// their existing semantics. A historical save receipt alone is insufficient.
     package var hasUnsavedWorkspaceState: Bool {
@@ -437,44 +335,6 @@ package struct NativeOperationInput: Sendable {
         metadata?.displayName=name
         record("workspace display name edited; source bytes unchanged")
     }
-    package func addKey(parent: NativeNodeReference) -> String {
-        if (try? snapshot?.value(parent).kind) == .array{return ""}
-        return String(decoding:selectedAddKeys[parent.entryOrElementID] ?? Data(),as:UTF8.self)
-    }
-    package func selectAddKey(parent: NativeNodeReference,key: String) {
-        guard !loading else{report(NativeUIFailure.busy);return}
-        guard parent.documentID==snapshot?.revision.documentID,(try? snapshot?.value(parent)) != nil else{report(NativeUIFailure.stale);return}
-        selectedAddKeys[parent.entryOrElementID]=Data(key.utf8)
-        if let id=try? addInputID(parent:parent,key:key){stageOperationInput(id)}
-    }
-    package func addInputID(parent: NativeNodeReference,key: String) throws -> NativeOperationInputID {
-        guard let s=snapshot else{throw NativeUIFailure.noDocument}
-        let context=try s.value(parent).kind == .array ? "":key
-        return .init(documentID:s.revision.documentID,mode:"add",nodeID:parent.entryOrElementID,catalogID:"",context:Data(context.utf8))
-    }
-    package func operationInput(_ id: NativeOperationInputID,defaultKind: NativeFieldKind = .string) -> NativeOperationInput {
-        operationInputs[id] ?? .init(kind:defaultKind,text:"",serial:0)
-    }
-    package func stageOperationInput(_ id: NativeOperationInputID,kind: NativeFieldKind? = nil,text: String? = nil,defaultKind: NativeFieldKind = .string) {
-        guard !loading,id.documentID==snapshot?.revision.documentID else{report(NativeUIFailure.stale);return}
-        var input=operationInput(id,defaultKind:defaultKind)
-        if let kind{input.kind=kind};if let text{input.text=text}
-        inputSerial &+= 1;input.serial=inputSerial;operationInputs[id]=input
-        record("stage isolated operation input")
-    }
-    package func previewOperationInput(_ id: NativeOperationInputID,command: () async throws -> Void) async throws {
-        guard !loading,id.documentID==snapshot?.revision.documentID else{throw NativeUIFailure.stale}
-        guard pendingPreview==nil else{throw NativeUIFailure.busy}
-        let serial=operationInputs[id]?.serial;let epoch=documentEpoch
-        try await command()
-        guard epoch==documentEpoch else{throw NativeUIFailure.stale}
-        if let preview=pendingPreview,let serial{pendingOperationInput=(preview.operationID,id,serial)}
-        else if pendingPreview==nil,let serial,operationInputs[id]?.serial==serial{operationInputs.removeValue(forKey:id)}
-    }
-    /// Batch only scalar edits at an existing, already selected context. The
-    /// existing document planner aggregates missing members while preserving
-    /// all old members and without implying any type change.
-    package func discardInputs(){formInputs=[:];operationInputs=[:];selectedAddKeys=[:];inputDiscardEpoch &+= 1;error=nil;record("discard unpreviewed form and operation inputs")}
     package func load(bytes: Data, name: String, sourceOrigin: String, workspace: URL, workDirectory: URL,
                       budget: NativeResourceBudget = .init(), cancellation: NativeCancellation? = nil,
                       beforePublish: (@Sendable () async -> Void)? = nil) async throws {
@@ -502,8 +362,7 @@ package struct NativeOperationInput: Sendable {
         metadata?.productData = .init(sources: [.init(order: 0, origin: sourceOrigin,
             workDirectory: workDirectory.path, snapshotID: originalID, bytes: bytes)])
         dataWorkDirectorySelection=nil;pendingHistoryRestore=nil;pendingAssetSnapshot=nil;dataHistory=[];dataHistoryTotal=0;dataHistoryPreview=nil;dataAssetPreview=nil
-        receipt = nil; pendingPreview = nil; pendingOperationInput=nil; formInputs=[:]; operationInputs=[:]
-        selectedAddKeys=[:]; workspaceRoot=workspace
+        receipt = nil; pendingPreview = nil; workspaceRoot = workspace
         selectedID = snap.document.map { $0.nodes[$0.rootIndex].id }; error = nil
         record("load native source copy: \(bytes.count) bytes; sensitivity not inferred from a digest")
     }
@@ -533,7 +392,7 @@ package struct NativeOperationInput: Sendable {
         dataWorkDirectorySelection=draft.productData?.workDirectorySelection.flatMap{try? NativeWorkDirectorySelection.retainedSelection($0)}
         pendingHistoryRestore=nil;pendingAssetSnapshot=nil;dataHistory=[];dataHistoryTotal=0;dataHistoryPreview=nil;dataAssetPreview=nil
         selectedID = snap.document.map { $0.nodes[$0.rootIndex].id }; pendingPreview = nil; receipt = nil; error = nil
-        pendingOperationInput=nil;operationInputs=[:];selectedAddKeys=[:];workspaceRoot=workspace
+        workspaceRoot = workspace
         record("reopen committed revision \(committed.revision); work synchronization \(view.workSyncKnown)")
     }
     package func rootReference() throws -> NativeNodeReference {
@@ -561,21 +420,6 @@ package struct NativeOperationInput: Sendable {
         }
         return pieces.isEmpty ? "" : "/" + pieces.reversed().joined(separator:"/")
     }
-    package func rows(for ref: NativeNodeReference? = nil) -> [NativeFormRow] {
-        guard let s = snapshot, let ref = ref ?? (try? selectedReference()), let value = try? s.value(ref) else { return [] }
-        let parentPath = path(of: ref)
-        func row(_ r: NativeNodeReference, key: String, duplicate: Bool) -> NativeFormRow {
-            let p = (try? s.value(r)) ?? .null
-            let sensitivity=classification(path:path(of:r),in:s.document)
-            return .init(id:r.entryOrElementID,ref:r,key:key,path:path(of:r),kind:p.kind,summary:sensitivity.masked && ![.object,.array].contains(p.kind) ? "••••••••":summary(p),occurrence:r.occurrenceAtGeneration,duplicate:duplicate,masked:sensitivity.masked,sensitivity:sensitivity.label)
-        }
-        switch value {
-        case .object(let members):
-            return members.map { m in row(m.value,key:m.key.scalarProjection ?? "Unicode token",duplicate:members.filter{$0.key == m.key}.count > 1) }
-        case .array(let elements):return elements.enumerated().map { row($0.element,key:"[\($0.offset)]",duplicate:false) }
-        default: return [row(ref,key:parentPath.isEmpty ? "根值" : parentPath,duplicate:false)]
-        }
-    }
     package func summary(_ value: NativeValueProjection) -> String {
         switch value {
         case .object(let m): "\(m.count) 個欄位"
@@ -586,16 +430,11 @@ package struct NativeOperationInput: Sendable {
         case .null: "null"
         }
     }
-    package func parentSelection() {
-        guard let d = snapshot?.document, let r = try? selectedReference(), let i=d.nodes.firstIndex(where:{$0.id==r.entryOrElementID}),let p=d.nodes[i].parentIndex else { return }
-        selectedID=d.nodes[p].id; record("navigate parent")
-    }
     package func prepare(_ edits: [NativeEdit], budget: NativeResourceBudget = .init(), cancellation: NativeCancellation? = nil,
                          beforePublish: (@Sendable () async -> Void)? = nil) async throws {
         guard !loading else{throw NativeUIFailure.busy}
         guard let s = snapshot, let session else { throw NativeUIFailure.noDocument }
         previewEpoch &+= 1; let epoch = previewEpoch; let owner = documentEpoch
-        pendingOperationInput=nil
         if let previous=pendingPreview { _ = try? await session.discardPreview(previous); pendingPreview=nil }
         let p=try await session.preview(edits:edits,expected:s.revision,budget:budget,cancellation:cancellation)
         if let beforePublish { await beforePublish() }
@@ -610,8 +449,7 @@ package struct NativeOperationInput: Sendable {
         let epoch=documentEpoch; let result=try await session.commit(p,acknowledgedEffects:acknowledgements)
         guard epoch==documentEpoch else { throw NativeUIFailure.stale }
         try publish(result.snapshot,owner:epoch)
-        if let input=pendingOperationInput,input.operationID==p.operationID,operationInputs[input.id]?.serial==input.serial{operationInputs.removeValue(forKey:input.id)}
-        pendingPreview=nil;pendingOperationInput=nil;previewEpoch &+= 1
+        pendingPreview=nil;previewEpoch &+= 1
         if selectedID == nil || !(snapshot?.document?.nodes.contains{$0.id==selectedID} ?? false) { selectedID=try rootReference().entryOrElementID }
         record("commit structured draft: \(result.receipt.afterSourceDigest.hex)")
     }
@@ -621,18 +459,16 @@ package struct NativeOperationInput: Sendable {
         let epoch=documentEpoch;let request=previewEpoch
         if let p=pendingPreview,let session { _ = try? await session.discardPreview(p) }
         guard epoch==documentEpoch,request==previewEpoch else{return}
-        pendingPreview=nil;pendingOperationInput=nil;record("discard preview; unsubmitted input retained")
+        pendingPreview=nil;record("discard preview; unsubmitted input retained")
     }
     package func discardDraft(beforePublish: (@Sendable () async -> Void)? = nil) async throws {
         guard !loading else{throw NativeUIFailure.busy}
         guard let s=snapshot,let session else { throw NativeUIFailure.noDocument }
-        let epoch=documentEpoch;let originalFormInputs=formInputs;let originalOperations=operationInputs
+        let epoch=documentEpoch
         let result=try await session.replaceRawDraft(bytes:s.savedSource.bytes,expected:s.revision)
         if let beforePublish{await beforePublish()}
         guard epoch==documentEpoch else{throw NativeUIFailure.stale}
-        for (id,input) in originalFormInputs where formInputs[id]==input{formInputs.removeValue(forKey:id)}
-        for (id,input) in originalOperations where operationInputs[id]?.serial==input.serial{operationInputs.removeValue(forKey:id)}
-        try publish(result.snapshot,owner:epoch);pendingPreview=nil;pendingOperationInput=nil;selectedID=try rootReference().entryOrElementID;record("discard draft to saved bytes; newer input retained")
+        try publish(result.snapshot,owner:epoch);pendingPreview=nil;selectedID=try rootReference().entryOrElementID;record("discard draft to saved bytes; newer input retained")
     }
     package func replaceRawDraftText(_ bytes: Data, beforePublish: (@Sendable () async -> Void)? = nil) async throws {
         guard !loading, !saving else { throw NativeUIFailure.busy }
@@ -644,53 +480,10 @@ package struct NativeOperationInput: Sendable {
         let result = try await session.replaceRawDraft(bytes: bytes, expected: s.revision)
         if let beforePublish { await beforePublish() }
         guard epoch == documentEpoch else { throw NativeUIFailure.stale }
-        formInputs.removeAll()
-        operationInputs.removeAll()
-        selectedAddKeys.removeAll()
-        pendingOperationInput = nil
         try publish(result.snapshot, owner: epoch)
         selectedID = try? rootReference().entryOrElementID
         invalidateValidation()
         record("replace raw draft text: \(result.receipt.afterSourceDigest.hex)")
-    }
-    package func set(_ ref: NativeNodeReference, kind: NativeFieldKind, text: String) async throws { try await prepare([.replaceValue(ref,token:try kind.token(text))]) }
-    package func add(_ parent: NativeNodeReference, key: String, kind: NativeFieldKind, text: String = "", allowDuplicate: Bool = false) async throws {
-        guard let s=snapshot else { throw NativeUIFailure.noDocument }
-        let token=try kind.token(text)
-        switch try s.value(parent) {
-        case .object:try await prepare([.insertMember(parent:parent,member:.init(keyToken:try JSONEncoder().encode(key),valueToken:token),beforeMemberID:nil,allowDuplicate:allowDuplicate)])
-        case .array:try await prepare([.insertElement(parent:parent,token:token,beforeIndex:nil)])
-        default:throw NativeDocumentFailure.wrongKind
-        }
-    }
-    package func remove(_ ref: NativeNodeReference) async throws {
-        guard let d=snapshot?.document,let i=d.nodes.firstIndex(where:{$0.id==ref.entryOrElementID}),let p=d.nodes[i].parentIndex else { throw NativeUIFailure.noSelection }
-        try await prepare([d.nodes[p].kind == .array ? .removeElement(ref) : .removeMember(ref)])
-    }
-    package func rename(_ ref: NativeNodeReference, key: String) async throws { try await prepare([.renameMember(ref,keyToken:try JSONEncoder().encode(key))]) }
-    package func move(_ ref: NativeNodeReference, direction: Int) async throws {
-        guard let s=snapshot,let d=s.document,let i=d.nodes.firstIndex(where:{$0.id==ref.entryOrElementID}),let p=d.nodes[i].parentIndex else { throw NativeUIFailure.noSelection }
-        let parent=try d.reference(at:p,documentID:s.revision.documentID,generation:s.revision.draftGeneration)
-        switch try s.value(parent) {
-        case .array(let elements):
-            guard let index=elements.firstIndex(of:ref),elements.indices.contains(index+direction) else { return }
-            try await prepare([.moveElement(ref,toIndexAfterRemoval:index+direction)])
-        case .object(let members):
-            var ids=members.map{$0.value.entryOrElementID}; guard let idx=ids.firstIndex(of:ref.entryOrElementID),ids.indices.contains(idx+direction) else{return}
-            ids.swapAt(idx,idx+direction); try await prepare([.reorderMembers(parent:parent,memberIDs:ids)])
-        default:throw NativeDocumentFailure.wrongKind
-        }
-    }
-    package var diffRows: [NativeDiffRow] {
-        guard let p=pendingPreview,let s=snapshot else{return[]}
-        let candidate=NativeDocumentParser.parse(p.candidateSource).document
-        return p.patches.enumerated().map { i,patch in
-            let delta=p.patches.filter{$0.oldSpan.upper<=patch.oldSpan.lower && $0.oldSpan != patch.oldSpan}.reduce(0){$0+$1.replacement.count-$1.oldSpan.count}
-            let span=try? NativeByteSpan(patch.oldSpan.lower+delta,patch.oldSpan.lower+delta+patch.replacement.count)
-            return .init(id:i,offset:"UTF-8 \(patch.oldSpan.lower)..<\(patch.oldSpan.upper)",
-                before:displayBytes(s.source,document:s.document,span:patch.oldSpan),
-                after:span.map{displayBytes(p.candidateSource,document:candidate,span:$0)} ?? "[無法映射預覽；內容不輸出]")
-        }
     }
     package func save(cancellation: NativeCancellation? = nil,hooks: NativeStoreHooks? = nil,
                       beforePublish: (@Sendable () async -> Void)? = nil) async throws {
@@ -885,32 +678,6 @@ package struct NativeOperationInput: Sendable {
         }
         return (false,"一般欄位")
     }
-    private func documentPath(_ index: Int,in d: NativeParsedDocument) -> String {
-        var i=index;var pieces:[String]=[]
-        while let p=d.nodes[i].parentIndex {
-            if let m=d.nodes[i].memberIndex {
-                let key=d.members[m].key.scalarProjection ?? "<Unicode-token>"
-                pieces.append(key.replacingOccurrences(of:"~",with:"~0").replacingOccurrences(of:"/",with:"~1"))
-            }else{pieces.append(String(d.nodes[p].childIndices.firstIndex(of:i) ?? 0))}
-            i=p
-        }
-        return pieces.isEmpty ? "":"/"+pieces.reversed().joined(separator:"/")
-    }
-    private func displayBytes(_ source: NativeByteSource,document: NativeParsedDocument?,span: NativeByteSpan) -> String {
-        guard let d=document,span.upper<=source.count else{return "[內容未顯示；缺少有效 CST]"}
-        let redactions=d.nodes.indices.filter{i in
-            let n=d.nodes[i]
-            return ![.object,.array].contains(n.kind) && n.span.lower<span.upper && n.span.upper>span.lower && classification(path:documentPath(i,in:d),in:d).masked
-        }.map{d.nodes[$0].span}.sorted{$0.lower<$1.lower}
-        var value=Data();var offset=span.lower
-        for redaction in redactions {
-            let lower=max(span.lower,redaction.lower);let upper=min(span.upper,redaction.upper)
-            if lower>offset,let gap=try? source.data(in:NativeByteSpan(offset,lower)){value.append(gap)}
-            value.append(Data("\"[已遮罩]\"".utf8));offset=max(offset,upper)
-        }
-        if offset<span.upper,let tail=try? source.data(in:NativeByteSpan(offset,span.upper)){value.append(tail)}
-        return String(decoding:value,as:UTF8.self)
-    }
     package func overlayDisplayToken(_ value:Data?,pointer:String,memberKeyToken:Data?=nil) ->String {
         guard let value else{return "未設定"}
         var path=pointer
@@ -922,64 +689,6 @@ package struct NativeOperationInput: Sendable {
         if classification(path:path,in:nil).masked {return "敏感欄位值已遮罩"}
         if let first=value.first(where:{![9,10,13,32].contains($0)}),first==123 || first==91 {return "結構值已遮罩 · "+NativeDigest.hash(value).hex.prefix(16)}
         return String(decoding:value.prefix(240),as:UTF8.self)
-    }
-    package static let referenceRoots: [String:[String]] = [
-        "outbound":["/outbounds","/endpoints"],"inbound":["/inbounds"],
-        "dns_server":["/dns/servers"],"rule_set":["/route/rule_set"],
-        "http_client":["/http_clients"],"certificate_provider":["/certificate_providers"],
-        "network_namespace":["/network_namespaces"],"resolved_service":["/services"]]
-    package func referenceTags(kind: String) -> [String] {
-        guard let roots=Self.referenceRoots[kind] else{return[]}
-        guard let snapshot else{return[]}
-        var tags:[String]=[]
-        for root in roots {
-            guard let collection=try? unique(root),case .array(let items)=try? snapshot.value(collection) else{continue}
-            for (index,item) in items.enumerated() {
-                guard case .object(let members)=try? snapshot.value(item) else{continue}
-                if kind=="resolved_service" {
-                    let types=members.filter{$0.key == .init("type")}
-                    guard types.count==1,case .string(let token)=try? snapshot.value(types[0].value),Data((token.scalarValue ?? "").utf8)==Data("resolved".utf8) else{continue}
-                }
-                if let tag=referenceDeclarationTag(members,index:index,kind:kind){tags.append(tag)}
-            }
-        }
-        return tags
-    }
-    func referenceDeclarationTag(_ members:[NativeMemberProjection],index:Int,kind:String) -> String? {
-        let implicit=["outbound","inbound","dns_server","certificate_provider","resolved_service"].contains(kind)
-        let tags=members.filter{$0.key == .init("tag")}
-        if tags.isEmpty{return implicit ? String(index):nil}
-        guard tags.count==1,let snapshot,case .string(let token)=try? snapshot.value(tags[0].value),let tag=token.scalarValue else{return nil}
-        if tag.isEmpty{return implicit ? String(index):nil}
-        return tag
-    }
-    package func referenceChoices(kinds: [String]) -> [String] {
-        var choices:[String]=[]
-        for kind in kinds {
-            let tags=referenceTags(kind:kind);let counts=Dictionary(grouping:tags,by:{Data($0.utf8)})
-            for tag in tags where counts[Data(tag.utf8)]?.count==1 && !choices.contains(where:{Data($0.utf8)==Data(tag.utf8)}){choices.append(tag)}
-        }
-        return choices
-    }
-    package func referenceStatus(_ value: String,kinds: [String]) -> String {
-        let unknown=kinds.filter{Self.referenceRoots[$0]==nil}
-        if !unknown.isEmpty{return "未知引用種類："+unknown.joined(separator:", ")+"；可保留手動草稿。"}
-        if value.isEmpty{return "未設定引用。此欄位使用 "+kinds.joined(separator:"／")+" 命名空間。"}
-        for kind in kinds {let matches=referenceTags(kind:kind).filter{Data($0.utf8)==Data(value.utf8)}.count
-            if matches>1{return "同一命名空間重複："+kind+" · "+value+"；無法唯一定位。"}
-            if matches==1{return "已有 "+kind+" 引用："+value+"；核心可執行性未驗證。"}
-        }
-        let other=Self.referenceRoots.keys.sorted().filter{!kinds.contains($0) && referenceTags(kind:$0).contains(where:{Data($0.utf8)==Data(value.utf8)})}
-        if !other.isEmpty{return "不適用的引用："+value+" 屬於 "+other.joined(separator:"／")+"，此欄位需要 "+kinds.joined(separator:"／")+"。"}
-        return "引用目標缺失："+value+"；可保存草稿，仍需補上對應 "+kinds.joined(separator:"／")+"。"
-    }
-    package func referenceDiagnostics(concrete: String,kinds: [String]) -> [String] {
-        guard let s=snapshot,let ref=try? unique(concrete),let value=try? s.value(ref) else{return[]}
-        switch value {
-        case .string(let token):return [referenceStatus(token.scalarValue ?? "",kinds:kinds)]
-        case .array(let items):return items.compactMap{r in if case .string(let token)=try? s.value(r){return referenceStatus(token.scalarValue ?? "",kinds:kinds)};return "引用值不是文字；保留原草稿。"}
-        default:return [] // object form is a separate accepted schema branch
-        }
     }
     /// Produces a structured JSON value from the CST, iteratively, without
     /// comments or numeric conversion. Duplicate identity remains ordered.
@@ -1032,4 +741,3 @@ package struct NativeOperationInput: Sendable {
         try await prepare([.replaceValue(ref,token:source.bytes)])
     }
 }
-private extension UUID {static let zero=UUID(uuidString:"00000000-0000-0000-0000-000000000000")!}

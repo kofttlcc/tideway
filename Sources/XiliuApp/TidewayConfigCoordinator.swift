@@ -1329,9 +1329,6 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
         }
 
         do {
-            if workspace.editor.hasUnpreviewedInputs {
-                workspace.editor.discardInputs()
-            }
             if workspace.editor.pendingPreview != nil {
                 await workspace.editor.discardPreview()
             }

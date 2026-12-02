@@ -109,6 +109,21 @@ def run_cmd(*args: str) -> subprocess.CompletedProcess[str]:
     return proc
 
 
+def strip_swift_executable(target: Path) -> None:
+    """Strip local & debug symbols from a Swift Mach-O executable BEFORE codesign.
+
+    Uses `strip -S -x` which removes STABS/DWARF debug symbols and non-global
+    symbols while preserving dynamic loader symbols and Swift runtime metadata.
+    Must NEVER be called on Go binaries (already linked with `-s -w`) or after
+    code signing (which would invalidate LC_CODE_SIGNATURE).
+    """
+    if target.is_symlink() or not target.is_file():
+        raise ValueError(f"Expected regular Mach-O executable for strip: {target}")
+    # Remove any linker ad-hoc signature first so strip succeeds cleanly on arm64 Mach-O
+    subprocess.run(["/usr/bin/codesign", "--remove-signature", str(target)], capture_output=True, check=False)
+    run_cmd("/usr/bin/strip", "-S", "-x", str(target))
+
+
 def codesign_adhoc(target: Path, identifier: str, entitlements: Path) -> str:
     run_cmd(
         "/usr/bin/codesign",
@@ -203,6 +218,7 @@ def build_candidate(
     previous_release: str,
     app_version: str = DEFAULT_APP_VERSION,
     app_build: str = DEFAULT_APP_BUILD,
+    strip_swift_binaries: bool = True,
 ) -> dict[str, object]:
     dest_norm = _normalize_macos_alias(destination, "destination")
     if _is_protected_path(dest_norm):
@@ -309,6 +325,10 @@ def build_candidate(
     copy_regular(prod_agent, dst_agent_bin, 0o755)
     copy_regular(prod_scriptworker, dst_sw_bin, 0o755)
 
+    if strip_swift_binaries:
+        for swift_bin in (dst_app_bin, dst_helper, dst_agent_bin, dst_sw_bin):
+            strip_swift_executable(swift_bin)
+
     copy_regular(daemon_plist_src, contents / "Library/LaunchDaemons/local.xiliu.native.tunhelper.plist", 0o644)
     copy_regular(agent_plist_src, contents / "Library/LaunchAgents/local.xiliu.native.runtime.development.plist", 0o644)
     copy_regular(app_icon_src, resources / "AppIcon.icns", 0o644)
@@ -407,6 +427,7 @@ def build_candidate(
         "privateKeysTouched": False,
         "registered": False,
         "networkSettingsChanged": False,
+        "swiftBinariesStripped": strip_swift_binaries,
         "binaries": {
             "XiliuApp": {"sha256": app_sha, "bytes": app_bytes},
             "NativeRuntimeAgent": {"sha256": packaged_agent_sha, "bytes": dst_agent_bin.stat().st_size},
@@ -437,13 +458,18 @@ def build_candidate(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--products", default=str(ROOT / ".build/out/Products/Debug"))
+    parser.add_argument("--products", default=str(ROOT / ".build/release"))
     parser.add_argument("--destination", default=str(ROOT / ".build/release-candidate"))
     parser.add_argument("--expected-team", default="6358D94W6V")
     parser.add_argument("--release", default="1.14.2-local-20261123-tideway")
     parser.add_argument("--previous-release", default="current")
     parser.add_argument("--app-version", default=DEFAULT_APP_VERSION)
     parser.add_argument("--app-build", default=DEFAULT_APP_BUILD)
+    parser.add_argument(
+        "--no-strip",
+        action="store_true",
+        help="Debug-only override: skip pre-sign `strip -S -x` on the 4 Swift executables",
+    )
     args = parser.parse_args()
 
     result = build_candidate(
@@ -454,6 +480,7 @@ def main() -> None:
         previous_release=args.previous_release,
         app_version=args.app_version,
         app_build=args.app_build,
+        strip_swift_binaries=not args.no_strip,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
 

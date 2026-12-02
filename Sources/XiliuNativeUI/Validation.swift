@@ -2,15 +2,6 @@ import Foundation
 import XiliuNativeDocument
 import XiliuNativeValidation
 
-package struct NativeValidationUILocation {
-    package let span: NativeByteSpan
-    package let pointer: String?
-    package let identity: NativeKeyIdentity
-    package let missingProperty: NativeKeyIdentity?
-    package let occurrence: Int
-    package let kind: NativeValidationLocationKind
-}
-
 package struct TidewaySchemaDiagnostic: Equatable, Sendable {
     package let isError: Bool
     package let span: NativeByteSpan
@@ -73,7 +64,7 @@ package extension NativeEditorController {
     }
     func invalidateValidation(){
         validationEpoch &+= 1;validationCancellation?.cancel();validationCancellation=nil
-        validationRunning=false;validationPreparing=false;validationReport=nil;validationBranchID=nil;validationLocation=nil
+        validationRunning=false;validationPreparing=false;validationReport=nil
         validationStatus="草稿已更新，尚未驗證此完整 revision"
     }
     func cancelValidation(){validationCancellation?.cancel();record("cancel current local validation request")}
@@ -83,7 +74,7 @@ package extension NativeEditorController {
         validationEpoch &+= 1;let epoch=validationEpoch
         validationCancellation?.cancel();let control=cancellation ?? NativeCancellation()
         validationCancellation=control;validationRunning=true;validationReport=nil
-        validationBranchID=nil;validationLocation=nil;validationStatus="正在驗證目前草稿；核心與套用仍未驗證"
+        validationStatus="正在驗證目前草稿；核心與套用仍未驗證"
         let policy=validationPolicy
         var report=await Task.detached {await NativeValidation.evaluate(source,context:context,policy:policy,budget:budget,cancellation:control)}.value
         if let beforePublish{await beforePublish()}
@@ -116,28 +107,6 @@ package extension NativeEditorController {
         case .resourceUnavailable:return "本次驗證資源不足；未判定為配置違規"
         case .cancelled:return "本次驗證已取消；未判定為配置違規"
         }
-    }
-    func locateValidationDiagnostic(_ index: Int) throws {
-        guard let report=currentValidationReport,report.diagnostics.indices.contains(index) else{throw NativeUIFailure.stale}
-        let row=report.diagnostics[index]
-        if let reference=row.reference {
-            _ = try snapshot!.value(reference);selectedID=reference.entryOrElementID
-        }
-        validationLocation = .init(span:row.span,pointer:row.instancePointerRepresentable ? row.instancePointer:nil,
-            identity:row.instancePointerIdentity,missingProperty:row.missingProperty,occurrence:row.occurrence,kind:.value)
-        validationNavigationEpoch &+= 1
-        record("locate exact current validation diagnostic by node/span/occurrence; values not logged")
-    }
-    func locateValidationBranch(_ id: Int) throws {
-        guard let report=currentValidationReport,let row=report.branchResults.first(where:{$0.id==id}),
-              let source=snapshot,let document=source.document,
-              let index=document.nodes.firstIndex(where:{$0.id==row.entryOrElementID}) else{throw NativeUIFailure.stale}
-        let reference=try document.reference(at:index,documentID:source.revision.documentID,generation:source.revision.draftGeneration)
-        _ = try source.value(reference);selectedID=reference.entryOrElementID
-        validationLocation = .init(span:row.span,pointer:row.instancePointer,identity:row.instancePointerIdentity,
-            missingProperty:nil,occurrence:row.occurrence,kind:row.locationKind)
-        validationNavigationEpoch &+= 1
-        record("locate exact branch result by entry/span/occurrence; nil scalar pointer is never root")
     }
 
     func evaluateEphemeralSchema(bytes: Data, schemaBytes: Data?) async -> [TidewaySchemaDiagnostic] {

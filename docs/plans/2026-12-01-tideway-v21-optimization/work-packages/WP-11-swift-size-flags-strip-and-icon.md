@@ -8,7 +8,7 @@
 | **下游依賴 (Downstream)** | `WP-12`（`.pkg` `pbzx` 與 AFSC）、`WP-13`（回歸測試）、`WP-14`（全面更名 Tideway） |
 | **執行分支 (Branch)** | `feat/tideway-v21-upgrade` |
 | **標準提交訊息 (Commit Message)** | `perf(build): enable Swift -Osize dead_strip, pre-sign strip, icon optimize, and prune dead legacy UI code` |
-| **目前狀態 (Status)** | `PENDING` |
+| **目前狀態 (Status)** | `DONE_REMOTE` |
 
 ---
 

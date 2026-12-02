@@ -34,7 +34,6 @@ package struct NativeProductDataContext: Codable, Equatable, Sendable {
     package var overlayState: NativeEditableOverlayState? = nil
     package var overlayResources: NativeOverlayResourceAuthorization? = nil
     package var modules: NativeModuleState? = nil
-    package var subscriptions: NativeSubscriptionState? = nil
     package var scripts: NativeScriptState? = nil
     package init(sources: [NativeProductSourceRecord] = [], workDirectorySelection: NativeWorkDirectoryRecord? = nil,
                  assetReferences: [NativeAssetReferenceRecord] = [], transformation:NativeProductTransformation? = nil) {
@@ -46,7 +45,6 @@ package struct NativeProductDataContext: Codable, Equatable, Sendable {
         try overlayState?.verify()
         try overlayResources?.verify(assets:assets)
         try modules?.verify(assets:assets)
-        try subscriptions?.verify(assets:assets)
         try scripts?.verify(assets:assets)
         guard format == 1, Set(sources.map(\.id)).count == sources.count,
               sources.enumerated().allSatisfy({ $0.offset == $0.element.order }),
@@ -68,12 +66,6 @@ package struct NativeProductDataContext: Codable, Equatable, Sendable {
                   assets.contains(where: { $0.id == source.snapshotID && $0.digest == source.digest &&
                       $0.byteCount == source.byteCount && $0.verification == "verifiedSuppliedSnapshot" }) else {
                 throw NativeStoreFailure.assetBasisMismatch
-            }
-        }
-        for subscription in subscriptions?.sources ?? [] {
-            for version in subscription.versions {
-                let ref=version.source
-                guard sources.contains(where:{$0.snapshotID==ref.id && $0.digest==ref.digest && $0.role=="nativeSubscriptionSource" && $0.byteCount==ref.byteCount && $0.sensitivity == .credentialsPossible}) else{throw NativeStoreFailure.assetBasisMismatch}
             }
         }
         for reference in assetReferences where reference.state == .snapshotReady {
