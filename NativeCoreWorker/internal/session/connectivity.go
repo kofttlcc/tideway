@@ -40,7 +40,7 @@ const (
 	MaxConnectivityTimeoutMs     = 30000
 	MaxConnectivityTags          = 256
 	MaxConnectivityURLLength     = 2048
-	ConnectivityConcurrency      = 6
+	ConnectivityConcurrency      = 16
 	maxErrorMessageRunes         = 240
 )
 
@@ -124,7 +124,7 @@ func NormalizeConnectivityInput(tags []string, testURL string, timeoutMs int) ([
 	return deduped, parsed, time.Duration(timeoutMs) * time.Millisecond, nil
 }
 
-// TestOutbounds probes the given outbound tags concurrently (up to 6 workers)
+// TestOutbounds probes the given outbound tags concurrently (up to 16 workers)
 // using a dual-round HTTP HEAD keep-alive benchmark without acquiring
 // Engine.op. It aborts immediately if ctx is canceled or the active core stops.
 func (e *Engine) TestOutbounds(ctx context.Context, tags []string, testURL string, timeoutMs int) ([]OutboundTestResult, error) {

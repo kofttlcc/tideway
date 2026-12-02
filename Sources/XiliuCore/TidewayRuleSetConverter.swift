@@ -47,6 +47,126 @@ public enum TidewayRuleSetConverter {
         "inbounds", "outbounds", "route", "dns", "experimental", "endpoints", "services", "log"
     ]
 
+    private static let blockedRemoteRuleSetExtensions: Set<String> = [
+        "key", "pem", "p12", "pfx", "keystore",
+        "html", "htm", "xhtml", "php", "asp", "aspx", "jsp",
+        "exe", "dmg", "pkg", "zip", "tar", "gz", "7z", "rar",
+        "png", "jpg", "jpeg", "gif", "webp", "svg", "pdf", "mp4", "mp3"
+    ]
+
+    public static func precheckRemoteRuleSetURL(_ url: URL) throws {
+        let ext = url.pathExtension.lowercased()
+        if !ext.isEmpty, blockedRemoteRuleSetExtensions.contains(ext) {
+            throw XiliuError.invalid("遠端規則集網址副檔名「.\(ext)」不相容（僅支援 .srs、.json、.list、.txt、.yaml、.yml 或無副檔名端點），已拒絕保存。")
+        }
+    }
+
+    public static func validateRemoteRuleSetExtensionCompatibility(
+        url: URL,
+        converted: TidewayConvertedRuleSet
+    ) throws {
+        let ext = url.pathExtension.lowercased()
+        guard !ext.isEmpty else { return }
+        switch converted.kind {
+        case .srsBinary:
+            if ["json", "jsonc", "txt", "list", "yaml", "yml"].contains(ext) {
+                throw XiliuError.invalid("遠端網址副檔名為「.\(ext)」，但實際內容為二進位 .srs，與副檔名不相容，已拒絕保存。")
+            }
+        case .singBoxJSON:
+            if ext == "srs" {
+                throw XiliuError.invalid("遠端網址副檔名為「.srs」，但實際內容為文字 JSON（非二進位 .srs），已拒絕保存。")
+            }
+        case .textRuleList, .clashYAML:
+            if ext == "srs" {
+                throw XiliuError.invalid("遠端網址副檔名為「.srs」，但實際內容為文字規則清單，請確認網址或改用 .list/.txt/.yaml 來源。")
+            }
+        }
+    }
+
+    public static func compileJSONToSRS(
+        jsonBytes: Data,
+        workerExecutableURL: URL?,
+        timeoutSeconds: TimeInterval = 10
+    ) -> Data? {
+        guard !jsonBytes.isEmpty,
+              let workerURL = workerExecutableURL,
+              FileManager.default.isExecutableFile(atPath: workerURL.path) else {
+            return nil
+        }
+        let process = Process()
+        process.executableURL = workerURL
+        process.arguments = ["--mode", "compile-ruleset", "--input", "-", "--output", "-"]
+        let stdinPipe = Pipe()
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        process.standardInput = stdinPipe
+        process.standardOutput = stdoutPipe
+        process.standardError = stderrPipe
+
+        do {
+            try process.run()
+        } catch {
+            return nil
+        }
+
+        let timedOut = LockedTimeoutFlag()
+        let timeoutWorkItem = DispatchWorkItem {
+            timedOut.mark()
+            if process.isRunning {
+                process.terminate()
+            }
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(
+            deadline: .now() + max(1.0, timeoutSeconds),
+            execute: timeoutWorkItem
+        )
+
+        let writeHandle = stdinPipe.fileHandleForWriting
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                try writeHandle.write(contentsOf: jsonBytes)
+            } catch {
+                // Child may have exited early; waitUntilExit status check will catch failure.
+            }
+            try? writeHandle.close()
+        }
+
+        let srsData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        timeoutWorkItem.cancel()
+        try? stdoutPipe.fileHandleForReading.close()
+        try? stderrPipe.fileHandleForReading.close()
+
+        guard !timedOut.isTimedOut,
+              process.terminationReason == .exit,
+              process.terminationStatus == 0,
+              isValidSRSBinary(srsData) else {
+            return nil
+        }
+        return srsData
+    }
+
+    private final class LockedTimeoutFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var flagged = false
+        func mark() { lock.withLock { flagged = true } }
+        var isTimedOut: Bool { lock.withLock { flagged } }
+    }
+
+    private static func isValidSRSBinary(_ data: Data) -> Bool {
+        guard data.count >= 6,
+              data[0] == 0x53, data[1] == 0x52, data[2] == 0x53,
+              (1...5).contains(data[3]) else {
+            return false
+        }
+        let cmf = data[4]
+        let flg = data[5]
+        let isDeflate = (cmf & 0x0F) == 8
+        let validWindow = (cmf >> 4) <= 7
+        let checksumValid = ((UInt16(cmf) << 8) | UInt16(flg)) % 31 == 0
+        return isDeflate && validWindow && checksumValid
+    }
+
     public static func sniffAndCompile(data: Data, sourceName: String? = nil) throws -> TidewayConvertedRuleSet {
         guard !data.isEmpty else {
             throw XiliuError.invalid("規則集內容為空")

@@ -2213,10 +2213,7 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
         let epoch = connectivityEpoch
         let testURL = connectivitySettings.effectiveTestURL
         let timeoutMs = connectivitySettings.timeoutMs
-        let batchSize = 6
-        let batches: [[String]] = stride(from: 0, to: cleanTags.count, by: batchSize).map {
-            Array(cleanTags[$0..<min($0 + batchSize, cleanTags.count)])
-        }
+        let maxConcurrency = min(16, cleanTags.count)
 
         isBatchTestingNodes = true
         activeBatchGroupTag = groupTag
@@ -2238,49 +2235,102 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
 
             var completedCount = 0
             var notFoundTags: [String] = []
-            for batch in batches {
-                if Task.isCancelled || self.connectivityEpoch != epoch {
-                    return .cancelled
+            var pendingResults: [String: NativeNodeConnectivityResult] = [:]
+            var pendingCompletedTags: [String] = []
+            var lastFlushAt = ContinuousClock.now
+            let flushInterval: Duration = .milliseconds(100)
+
+            func flushPendingIfNeeded(force: Bool) {
+                guard self.connectivityEpoch == epoch else { return }
+                let nowInstant = ContinuousClock.now
+                let shouldFlush = force
+                    || pendingResults.count >= 4
+                    || lastFlushAt.duration(to: nowInstant) >= flushInterval
+                guard shouldFlush, (!pendingResults.isEmpty || !pendingCompletedTags.isEmpty) else { return }
+                if !pendingResults.isEmpty {
+                    var updated = self.nodeTestResults
+                    for (tag, res) in pendingResults {
+                        updated[tag] = res
+                    }
+                    self.nodeTestResults = updated
+                    pendingResults.removeAll(keepingCapacity: true)
                 }
-                self.testingNodeTags.formUnion(batch)
-                defer {
-                    if self.connectivityEpoch == epoch {
-                        self.testingNodeTags.subtract(batch)
-                    }
+                if !pendingCompletedTags.isEmpty {
+                    self.testingNodeTags.subtract(pendingCompletedTags)
+                    pendingCompletedTags.removeAll(keepingCapacity: true)
                 }
-                do {
-                    let results = try await self.workspace.runtime.testOutbounds(
-                        tags: batch,
-                        testURL: testURL,
-                        timeoutMs: timeoutMs
-                    )
-                    guard !Task.isCancelled, self.connectivityEpoch == epoch else {
-                        return .cancelled
-                    }
-                    self.ingestConnectivityResults(results, notFoundTags: &notFoundTags)
-                    completedCount += batch.count
-                    self.batchTestProgress = (completed: min(completedCount, cleanTags.count), total: cleanTags.count)
-                } catch is CancellationError {
-                    return .cancelled
-                } catch {
-                    guard !Task.isCancelled, self.connectivityEpoch == epoch else {
-                        return .cancelled
-                    }
-                    if let failure = error as? NativeRuntimeFailure, failure.code == "unsupportedBackend" {
-                        if reportUnsupportedError {
-                            self.handleConnectivityError(error, reportUnsupported: true)
-                        }
-                        return .unsupportedBackend
-                    }
-                    self.handleConnectivityError(error, reportUnsupported: reportUnsupportedError)
-                    return .failed
-                }
+                self.batchTestProgress = (completed: min(completedCount, cleanTags.count), total: cleanTags.count)
+                lastFlushAt = nowInstant
             }
 
-            if !notFoundTags.isEmpty, self.connectivityEpoch == epoch {
+            var nextIndex = 0
+            let runtime = self.workspace.runtime
+            let outcome: ConnectivityBatchOutcome = await withTaskGroup(
+                of: (String, Result<[NativeNodeConnectivityResult], Error>).self
+            ) { group in
+                func launchNext() {
+                    guard nextIndex < cleanTags.count else { return }
+                    let tag = cleanTags[nextIndex]
+                    nextIndex += 1
+                    self.testingNodeTags.insert(tag)
+                    group.addTask {
+                        do {
+                            let res = try await runtime.testOutbounds(
+                                tags: [tag],
+                                testURL: testURL,
+                                timeoutMs: timeoutMs
+                            )
+                            return (tag, .success(res))
+                        } catch {
+                            return (tag, .failure(error))
+                        }
+                    }
+                }
+
+                for _ in 0..<maxConcurrency {
+                    launchNext()
+                }
+
+                while let (tag, result) = await group.next() {
+                    if Task.isCancelled || self.connectivityEpoch != epoch {
+                        group.cancelAll()
+                        return .cancelled
+                    }
+                    switch result {
+                    case let .success(results):
+                        for r in results {
+                            pendingResults[r.tag] = r
+                            if r.errorCode == "notFound", !notFoundTags.contains(r.tag) {
+                                notFoundTags.append(r.tag)
+                            }
+                        }
+                        completedCount += 1
+                        pendingCompletedTags.append(tag)
+                        flushPendingIfNeeded(force: false)
+                        launchNext()
+                    case let .failure(error):
+                        group.cancelAll()
+                        if error is CancellationError {
+                            return .cancelled
+                        }
+                        if let failure = error as? NativeRuntimeFailure, failure.code == "unsupportedBackend" {
+                            if reportUnsupportedError {
+                                self.handleConnectivityError(error, reportUnsupported: true)
+                            }
+                            return .unsupportedBackend
+                        }
+                        self.handleConnectivityError(error, reportUnsupported: reportUnsupportedError)
+                        return .failed
+                    }
+                }
+                return .completed
+            }
+
+            flushPendingIfNeeded(force: true)
+            if outcome == .completed, !notFoundTags.isEmpty, self.connectivityEpoch == epoch {
                 self.reportNotFoundBanner(tags: notFoundTags)
             }
-            return .completed
+            return outcome
         }
 
         activeBatchConnectivityTask = task
@@ -2367,17 +2417,9 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
                 }
                 return
             case .completed:
-                if isActiveProbeGroup,
-                   isEngineRunning,
-                   let liveGroup = workspace.runtime.observation.groups.first(where: { $0.tag == groupTag }) ?? liveGroup {
-                    testingURLTestGroupTag = groupTag
-                    defer {
-                        if testingURLTestGroupTag == groupTag {
-                            testingURLTestGroupTag = nil
-                        }
-                    }
-                    await workspace.runtime.observation.test(liveGroup)
-                }
+                // Dual-round connectivity probe in Go already recorded latencies into urltest.HistoryStorage;
+                // do not issue a redundant 3rd-round Clash API URLTest.
+                return
             case .failed:
                 return
             }
@@ -2690,6 +2732,7 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
             let sourceName: String
             let cleanURL = draft.url.trimmingCharacters(in: .whitespacesAndNewlines)
             let cleanPath = draft.path.trimmingCharacters(in: .whitespacesAndNewlines)
+            var remoteParsedURL: URL? = nil
 
             if draft.isRemote {
                 guard let parsedURL = URL(string: cleanURL),
@@ -2700,6 +2743,8 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
                       parsedURL.password == nil else {
                     throw NativeProductFailure.message("請輸入有效的 http(s):// 遠端規則集網址。")
                 }
+                try TidewayRuleSetConverter.precheckRemoteRuleSetURL(parsedURL)
+                remoteParsedURL = parsedURL
                 sourceName = parsedURL.lastPathComponent.isEmpty ? cleanURL : parsedURL.lastPathComponent
                 rawBytes = try await fetchRuleSetBytes(parsedURL, downloadDetour: draft.downloadDetour)
             } else {
@@ -2725,6 +2770,12 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
             let converted = try await Task.detached(priority: .userInitiated) {
                 try TidewayRuleSetConverter.sniffAndCompile(data: rawBytes, sourceName: sourceName)
             }.value
+            if let remoteParsedURL {
+                try TidewayRuleSetConverter.validateRemoteRuleSetExtensionCompatibility(
+                    url: remoteParsedURL,
+                    converted: converted
+                )
+            }
 
             var effectiveDraft = draft
             effectiveDraft.tag = cleanTag
@@ -2742,6 +2793,7 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
 
             var writtenFileURL: URL? = nil
             var previousFileBytes: Data? = nil
+            var obsoletePreviousFileURL: URL? = nil
             let convertedRecord: TidewayConvertedRuleSetRecord?
             if converted.kind == .textRuleList || converted.kind == .clashYAML {
                 guard let workDir = workspace.editor.metadata?.workDirectory, !workDir.isEmpty else {
@@ -2754,21 +2806,50 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
                     withIntermediateDirectories: true,
                     attributes: [.posixPermissions: 0o700]
                 )
+                let workerURL = locateNativeCoreWorkerExecutable()
+                let compiledSRS: Data? = await Task.detached(priority: .userInitiated) {
+                    TidewayRuleSetConverter.compileJSONToSRS(
+                        jsonBytes: converted.outputBytes,
+                        workerExecutableURL: workerURL
+                    )
+                }.value
+                let effectiveFormat: String
+                let preferredExt: String
+                let bytesToWrite: Data
+                if let compiledSRS {
+                    effectiveFormat = "binary"
+                    preferredExt = "srs"
+                    bytesToWrite = compiledSRS
+                } else {
+                    effectiveFormat = "source"
+                    preferredExt = "json"
+                    bytesToWrite = converted.outputBytes
+                }
+                let previousExistingPath: String? = (lookupTag == cleanTag)
+                    ? (existingRuleSets.first(where: { $0.tag == cleanTag })?.draft.path ?? convertedRuleSetRecords[cleanTag]?.localRelativePath)
+                    : nil
                 let relativePath = resolveConvertedRuleSetRelativePath(
                     cleanTag: cleanTag,
                     lookupTag: lookupTag,
-                    existingRuleSets: existingRuleSets
+                    existingRuleSets: existingRuleSets,
+                    preferredExtension: preferredExt
                 )
                 let targetFileURL = URL(fileURLWithPath: workDir, isDirectory: true)
                     .appendingPathComponent(relativePath, isDirectory: false)
+                if let previousExistingPath,
+                   previousExistingPath != relativePath,
+                   previousExistingPath.lowercased().hasPrefix("rulesets/") {
+                    obsoletePreviousFileURL = URL(fileURLWithPath: workDir, isDirectory: true)
+                        .appendingPathComponent(previousExistingPath, isDirectory: false)
+                }
                 if FileManager.default.fileExists(atPath: targetFileURL.path) {
                     previousFileBytes = try? Data(contentsOf: targetFileURL)
                 }
-                try converted.outputBytes.write(to: targetFileURL, options: .atomic)
+                try bytesToWrite.write(to: targetFileURL, options: .atomic)
                 writtenFileURL = targetFileURL
 
                 effectiveDraft.isRemote = false
-                effectiveDraft.format = "source"
+                effectiveDraft.format = effectiveFormat
                 effectiveDraft.path = relativePath
                 effectiveDraft.url = ""
                 effectiveDraft.downloadDetour = ""
@@ -2820,6 +2901,9 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
                     restoreOrRemoveWrittenRuleSetFile()
                     refreshProjection()
                     return bannerMessage ?? "規則集檢查或保存失敗，已回復先前的規則集狀態。"
+                }
+                if let obsoletePreviousFileURL, obsoletePreviousFileURL != writtenFileURL {
+                    try? FileManager.default.removeItem(at: obsoletePreviousFileURL)
                 }
                 if let oldTag = draft.originalTag, oldTag != cleanTag {
                     convertedRuleSetRecords.removeValue(forKey: oldTag)
@@ -2964,19 +3048,30 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
         return digest.prefix(4).map { String(format: "%02x", $0) }.joined()
     }
 
+    private func locateNativeCoreWorkerExecutable() -> URL? {
+        let candidate = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/NativeCoreWorker")
+        if FileManager.default.isExecutableFile(atPath: candidate.path) {
+            return candidate
+        }
+        return nil
+    }
+
     private func resolveConvertedRuleSetRelativePath(
         cleanTag: String,
         lookupTag: String?,
-        existingRuleSets: [TidewayRuleSetSummary]
+        existingRuleSets: [TidewayRuleSetSummary],
+        preferredExtension: String = "json"
     ) -> String {
+        let normalizedExt = preferredExtension.lowercased() == "srs" ? "srs" : "json"
         func rulesetsFilenameIfSafe(_ rawPath: String) -> String? {
             let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed.lowercased().hasPrefix("rulesets/") else { return nil }
             let suffix = String(trimmed.dropFirst("rulesets/".count))
+            let lower = suffix.lowercased()
             guard !suffix.isEmpty,
                   !suffix.contains("/"),
                   !suffix.contains(".."),
-                  suffix.lowercased().hasSuffix(".json") else {
+                  (lower.hasSuffix(".json") || lower.hasSuffix(".srs")) else {
                 return nil
             }
             return suffix
@@ -2994,15 +3089,17 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
             }
         }
 
-        // Preserve existing path when refreshing/updating the same tag if it is inside rulesets/ and unclaimed by others.
+        // Preserve existing path when refreshing/updating the same tag if extension matches and unclaimed by others.
         if lookupTag == cleanTag {
             if let existingItem = existingRuleSets.first(where: { $0.tag == cleanTag }),
                let existingName = rulesetsFilenameIfSafe(existingItem.draft.path),
+               existingName.lowercased().hasSuffix(".\(normalizedExt)"),
                !claimedByOthers.contains(existingName.lowercased()) {
                 return "rulesets/\(existingName)"
             }
             if let existingRecord = convertedRuleSetRecords[cleanTag],
                let existingName = rulesetsFilenameIfSafe(existingRecord.localRelativePath),
+               existingName.lowercased().hasSuffix(".\(normalizedExt)"),
                !claimedByOthers.contains(existingName.lowercased()) {
                 return "rulesets/\(existingName)"
             }
@@ -3013,15 +3110,15 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
         let hash = Self.shortRuleSetTagHash(cleanTag)
 
         var candidateName: String
-        if isExactASCIISafe && !claimedByOthers.contains("\(base.lowercased()).json") {
-            candidateName = "\(base).json"
+        if isExactASCIISafe && !claimedByOthers.contains("\(base.lowercased()).\(normalizedExt)") {
+            candidateName = "\(base).\(normalizedExt)"
         } else {
-            candidateName = "\(base)-\(hash).json"
+            candidateName = "\(base)-\(hash).\(normalizedExt)"
         }
 
         var disambiguator = 2
         while claimedByOthers.contains(candidateName.lowercased()) {
-            candidateName = "\(base)-\(hash)-\(disambiguator).json"
+            candidateName = "\(base)-\(hash)-\(disambiguator).\(normalizedExt)"
             disambiguator += 1
         }
         return "rulesets/\(candidateName)"
@@ -3126,16 +3223,23 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
                 )
             }.value
 
-            let disambiguatedNodes = try parseResult.decodedNodeObjects()
-            guard !disambiguatedNodes.isEmpty else {
+            let cstTokens = parseResult.nodeTokens.map {
+                TidewayCSTModel.TidewayCSTNodeToken(
+                    tag: $0.tag,
+                    type: $0.type,
+                    isEndpoint: $0.isEndpoint,
+                    jsonToken: $0.jsonToken
+                )
+            }
+            guard !cstTokens.isEmpty else {
                 throw NativeProductFailure.message("未從訂閱來源解析出支援的代理節點。")
             }
             let attachGroups = hasActiveDynamicFilter(for: "Proxy") ? [] : ["Proxy"]
 
-            let updatedTags = try await TidewayCSTModel.replaceSubscriptionNodes(
+            let updatedTags = try await TidewayCSTModel.replaceSubscriptionNodeTokens(
                 workspace.editor,
                 previousTags: existing?.nodeTags ?? [],
-                newOutboundJSONObjects: disambiguatedNodes,
+                newNodeTokens: cstTokens,
                 attachToGroups: attachGroups
             )
             try await reconcileDynamicPolicyGroupsInEditor()
@@ -3231,16 +3335,238 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
         guard !isRefreshingSubscriptions else { return }
         isRefreshingSubscriptions = true
         defer { isRefreshingSubscriptions = false }
+        await refreshSubscriptionsInBatch(managedSubscriptions)
+    }
 
-        let items = managedSubscriptions
+    private func refreshSubscriptionsInBatch(_ items: [TidewayManagedSubscription]) async {
+        guard !items.isEmpty else { return }
+
+        enum BatchFetchResult: Sendable {
+            case success(parseResult: TidewaySubscriptionParseResult, headers: [String: String], isHTTP: Bool)
+            case failure(String)
+        }
+
+        struct BatchFetchOutcome: Sendable {
+            let subscriptionID: UUID
+            let result: BatchFetchResult
+        }
+
+        // Step 1: Fetch and parse up to 4 subscriptions concurrently without mutating CST yet.
+        let maxFetchConcurrency = min(4, items.count)
+        var fetchResults: [UUID: BatchFetchOutcome] = [:]
+        var nextIndex = 0
+
+        await withTaskGroup(of: BatchFetchOutcome.self) { group in
+            func enqueueNext() {
+                guard nextIndex < items.count else { return }
+                let item = items[nextIndex]
+                nextIndex += 1
+                group.addTask { @MainActor [weak self] in
+                    guard let self else {
+                        return BatchFetchOutcome(subscriptionID: item.id, result: .failure("工作區已釋放"))
+                    }
+                    do {
+                        let payload = try await self.fetchSourcePayload(item.source)
+                        let parsed = try await Task.detached(priority: .userInitiated) {
+                            try TidewaySubscriptionImporter.parse(
+                                data: payload.data,
+                                sourceName: item.source,
+                                excludeKeywords: item.excludeKeywords,
+                                reservedTags: []
+                            )
+                        }.value
+                        return BatchFetchOutcome(
+                            subscriptionID: item.id,
+                            result: .success(parseResult: parsed, headers: payload.headers, isHTTP: payload.isHTTP)
+                        )
+                    } catch {
+                        return BatchFetchOutcome(
+                            subscriptionID: item.id,
+                            result: .failure(NativeProductEnvironment.displayError(error))
+                        )
+                    }
+                }
+            }
+
+            for _ in 0..<maxFetchConcurrency {
+                enqueueNext()
+            }
+            while let outcome = await group.next() {
+                fetchResults[outcome.subscriptionID] = outcome
+                if !Task.isCancelled {
+                    enqueueNext()
+                }
+            }
+        }
+
+        var succeededItems: [(item: TidewayManagedSubscription, parseResult: TidewaySubscriptionParseResult, headers: [String: String], isHTTP: Bool)] = []
+        var failedErrors: [UUID: String] = [:]
         for item in items {
-            await addOrUpdateSubscription(
-                name: item.name,
-                urlOrPath: item.source,
-                existingID: item.id,
-                excludeKeywords: item.excludeKeywords,
-                updateInterval: item.updateInterval
+            guard let outcome = fetchResults[item.id] else { continue }
+            switch outcome.result {
+            case let .success(parseResult, headers, isHTTP):
+                if !parseResult.nodeTokens.isEmpty {
+                    succeededItems.append((item, parseResult, headers, isHTTP))
+                } else {
+                    failedErrors[item.id] = "未從訂閱來源解析出支援的代理節點。"
+                }
+            case let .failure(msg):
+                failedErrors[item.id] = msg
+            }
+        }
+
+        let previousSubscriptions = managedSubscriptions
+        if succeededItems.isEmpty {
+            if !failedErrors.isEmpty {
+                for (id, msg) in failedErrors {
+                    if let idx = managedSubscriptions.firstIndex(where: { $0.id == id }) {
+                        managedSubscriptions[idx].lastError = msg
+                    }
+                }
+                persistManagedSubscriptions()
+                if let firstErr = failedErrors.values.first {
+                    bannerMessage = firstErr
+                }
+            }
+            return
+        }
+
+        // Step 2: Deduplicate tags across all succeeded subscriptions in deterministic order and apply a single CST mutation.
+        isSyncing = true
+        var finishedSyncInside = false
+        defer {
+            if !finishedSyncInside {
+                isSyncing = false
+            }
+        }
+
+        let preEditCommittedID = !workspace.hasUnsavedState ? workspace.editor.dataSavedVersionID : nil
+        do {
+            var allPreviousTags: [String] = []
+            for entry in succeededItems {
+                allPreviousTags.append(contentsOf: entry.item.nodeTags)
+            }
+            let previousOwnedSet = Set(allPreviousTags)
+            let currentProjection = TidewayCSTModel.inspect(workspace.editor)
+            var usedTags = Set(currentProjection.nodes.map(\.tag)).subtracting(previousOwnedSet)
+            usedTags.formUnion(currentProjection.policyGroups.map(\.tag))
+            usedTags.formUnion(["DIRECT", "REJECT", "Proxy"])
+
+            var allCSTTokens: [TidewayCSTModel.TidewayCSTNodeToken] = []
+            var updatedTagsBySubID: [UUID: [String]] = [:]
+
+            for entry in succeededItems {
+                var subTags: [String] = []
+                for token in entry.parseResult.nodeTokens {
+                    let base = token.tag.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !base.isEmpty else { continue }
+                    var resolvedTag = base
+                    if usedTags.contains(resolvedTag) {
+                        var suffix = 2
+                        while usedTags.contains("\(base) (\(suffix))") {
+                            suffix += 1
+                        }
+                        resolvedTag = "\(base) (\(suffix))"
+                    }
+                    usedTags.insert(resolvedTag)
+                    let finalJSON: Data
+                    if resolvedTag == token.tag {
+                        finalJSON = token.jsonToken
+                    } else if var obj = (try? JSONSerialization.jsonObject(with: token.jsonToken)) as? [String: Any] {
+                        obj["tag"] = resolvedTag
+                        finalJSON = try JSONSerialization.data(
+                            withJSONObject: obj,
+                            options: [.sortedKeys, .withoutEscapingSlashes]
+                        )
+                    } else {
+                        continue
+                    }
+                    allCSTTokens.append(TidewayCSTModel.TidewayCSTNodeToken(
+                        tag: resolvedTag,
+                        type: token.type,
+                        isEndpoint: token.isEndpoint,
+                        jsonToken: finalJSON
+                    ))
+                    subTags.append(resolvedTag)
+                }
+                updatedTagsBySubID[entry.item.id] = subTags
+            }
+
+            let attachGroups = hasActiveDynamicFilter(for: "Proxy") ? [] : ["Proxy"]
+            _ = try await TidewayCSTModel.replaceSubscriptionNodeTokens(
+                workspace.editor,
+                previousTags: allPreviousTags,
+                newNodeTokens: allCSTTokens,
+                attachToGroups: attachGroups
             )
+            try await reconcileDynamicPolicyGroupsInEditor()
+            refreshProjection()
+
+            // Step 3: Single WorkspaceStore.save() / syncAndReload for the whole batch.
+            isSyncing = false
+            finishedSyncInside = true
+            let committed = await syncAndReload(applyToRunningCore: false, rollbackRevisionIDOnFailure: preEditCommittedID)
+            if committed {
+                let now = Date()
+                for entry in succeededItems {
+                    guard let idx = managedSubscriptions.firstIndex(where: { $0.id == entry.item.id }) else { continue }
+                    let parsedUserinfo = TidewaySubscriptionImporter.extractUserinfo(fromHeaders: entry.headers)
+                    let resolvedUserinfo = parsedUserinfo ?? (entry.isHTTP ? nil : entry.item.userinfo)
+                    managedSubscriptions[idx] = TidewayManagedSubscription(
+                        id: entry.item.id,
+                        name: entry.item.name,
+                        source: entry.item.source,
+                        nodeTags: updatedTagsBySubID[entry.item.id] ?? [],
+                        lastUpdatedAt: now,
+                        lastError: nil,
+                        updateInterval: entry.item.updateInterval,
+                        excludeKeywords: entry.item.excludeKeywords,
+                        userinfo: resolvedUserinfo,
+                        detectedFormat: entry.parseResult.format
+                    )
+                }
+                for (id, msg) in failedErrors {
+                    if let idx = managedSubscriptions.firstIndex(where: { $0.id == id }) {
+                        managedSubscriptions[idx].lastError = msg
+                    }
+                }
+                persistManagedSubscriptions()
+                rescheduleSubscriptionAutoRefreshIfNeeded()
+                bannerMessage = failedErrors.values.first
+            } else {
+                managedSubscriptions = previousSubscriptions
+                if preEditCommittedID != nil, workspace.editor.hasUnsavedWorkspaceState {
+                    try? await workspace.editor.discardDraft()
+                    refreshProjection()
+                }
+                let errMsg = bannerMessage ?? "訂閱驗證或套用失敗"
+                for entry in succeededItems {
+                    if let idx = managedSubscriptions.firstIndex(where: { $0.id == entry.item.id }) {
+                        managedSubscriptions[idx].lastError = errMsg
+                    }
+                }
+                for (id, msg) in failedErrors {
+                    if let idx = managedSubscriptions.firstIndex(where: { $0.id == id }) {
+                        managedSubscriptions[idx].lastError = msg
+                    }
+                }
+                persistManagedSubscriptions()
+                rescheduleSubscriptionAutoRefreshIfNeeded()
+            }
+        } catch {
+            managedSubscriptions = previousSubscriptions
+            if preEditCommittedID != nil, workspace.editor.hasUnsavedWorkspaceState {
+                try? await workspace.editor.discardDraft()
+                refreshProjection()
+            }
+            let msg = NativeProductEnvironment.displayError(error)
+            bannerMessage = msg
+            for entry in succeededItems {
+                if let idx = managedSubscriptions.firstIndex(where: { $0.id == entry.item.id }) {
+                    managedSubscriptions[idx].lastError = msg
+                }
+            }
+            persistManagedSubscriptions()
         }
     }
 
@@ -3291,15 +3617,22 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
                     reservedTags: reservedTags
                 )
             }.value
-            let disambiguated = try parsed.decodedNodeObjects()
-            guard !disambiguated.isEmpty else {
+            let cstTokens = parsed.nodeTokens.map {
+                TidewayCSTModel.TidewayCSTNodeToken(
+                    tag: $0.tag,
+                    type: $0.type,
+                    isEndpoint: $0.isEndpoint,
+                    jsonToken: $0.jsonToken
+                )
+            }
+            guard !cstTokens.isEmpty else {
                 throw NativeProductFailure.message("剪貼簿內容未解析出任何支援的代理節點。")
             }
             let attachGroups = hasActiveDynamicFilter(for: "Proxy") ? [] : ["Proxy"]
 
-            let addedTags = try await TidewayCSTModel.appendImportedNodes(
+            let addedTags = try await TidewayCSTModel.appendImportedNodeTokens(
                 workspace.editor,
-                newOutboundJSONObjects: disambiguated,
+                newNodeTokens: cstTokens,
                 attachToGroups: attachGroups
             )
             try await reconcileDynamicPolicyGroupsInEditor()
@@ -3336,16 +3669,7 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
 
         isRefreshingSubscriptions = true
         defer { isRefreshingSubscriptions = false }
-        for item in dueItems {
-            guard !Task.isCancelled else { break }
-            await addOrUpdateSubscription(
-                name: item.name,
-                urlOrPath: item.source,
-                existingID: item.id,
-                excludeKeywords: item.excludeKeywords,
-                updateInterval: item.updateInterval
-            )
-        }
+        await refreshSubscriptionsInBatch(dueItems)
     }
 
     func rescheduleSubscriptionAutoRefreshIfNeeded() {

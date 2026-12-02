@@ -348,12 +348,17 @@ package actor NativeTUNService {
         return max(0, Int((seconds * 1000.0 + attoseconds / 1e15).rounded()))
     }
 
+    /// OOM safety invariant: `--mode check` MUST execute in a short-lived isolated child process
+    /// rather than instantiating a second `box.New()` inside a live `NativeCoreWorker` holding large
+    /// rule-sets. Reuse is only permitted when digest, length, worker SHA256/CDHash, and (unless
+    /// strictly remote-only verified) workingDir all match within `verifiedCheckTTLSeconds` (120s).
     package func canReuseVerifiedCheck(
         digest: String,
         length: Int,
         workerSHA256: String,
         workerCDHash: String,
         workingDir: String,
+        allowAnyWorkingDirForRemoteOnly: Bool = false,
         now: Date = Date()
     ) -> Bool {
         guard let cached = lastVerifiedCheck else { return false }
@@ -363,7 +368,7 @@ package actor NativeTUNService {
         }
         guard cached.digest == digest,
               cached.length == length,
-              cached.workingDir == workingDir else {
+              (allowAnyWorkingDirForRemoteOnly || cached.workingDir == workingDir) else {
             return false
         }
         let age = now.timeIntervalSince(cached.verifiedAt)
@@ -1488,23 +1493,34 @@ package actor NativeTUNService {
 
                     let workerPin = try CoreLifecycleCoordinator.resolveWorkerPin(manifest: manifest, contents: contents)
                     if let workerPin {
-                        let checkOutput = try await coreLifecycle.runWorkerCheckCLI(
-                            workerPin: workerPin,
-                            bytes: input.bytes,
-                            workingDir: directory.path,
-                            cancellation: admitted.cancellation
-                        )
-                        guard checkOutput.ok else {
-                            clearVerifiedCheck()
-                            throw NativeRuntimeFailure("rootCheckRejected", "NativeCoreWorker --mode check 拒絕配置")
-                        }
-                        recordVerifiedCheck(
+                        if canReuseVerifiedCheck(
                             digest: input.digest,
                             length: input.length,
                             workerSHA256: workerPin.sha256,
                             workerCDHash: workerPin.cdhash,
-                            workingDir: directory.path
-                        )
+                            workingDir: directory.path,
+                            allowAnyWorkingDirForRemoteOnly: true
+                        ) {
+                            try workerPin.revalidate()
+                        } else {
+                            clearVerifiedCheck()
+                            let checkOutput = try await coreLifecycle.runWorkerCheckCLI(
+                                workerPin: workerPin,
+                                bytes: input.bytes,
+                                workingDir: directory.path,
+                                cancellation: admitted.cancellation
+                            )
+                            guard checkOutput.ok else {
+                                throw NativeRuntimeFailure("rootCheckRejected", "NativeCoreWorker --mode check 拒絕配置")
+                            }
+                            recordVerifiedCheck(
+                                digest: input.digest,
+                                length: input.length,
+                                workerSHA256: workerPin.sha256,
+                                workerCDHash: workerPin.cdhash,
+                                workingDir: directory.path
+                            )
+                        }
                     } else {
                         clearVerifiedCheck()
                         let check = try NativeCoreProcess(

@@ -451,7 +451,7 @@ func TestConnectivityBatchOrderConcurrencyCapAndStopCancel(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	tags := make([]string, 12)
+	tags := make([]string, 24)
 	for i := range tags {
 		tags[i] = fmt.Sprintf("direct-%02d", i)
 	}

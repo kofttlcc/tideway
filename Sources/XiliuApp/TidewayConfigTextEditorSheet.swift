@@ -56,13 +56,66 @@ struct TidewayJSONCJumpRequest: Equatable {
     let range: NSRange
 }
 
+struct TidewayUTF8LineIndex: Sendable {
+    private let lineStarts: [Int]
+    private let totalBytes: Int
+
+    init(bytes: Data) {
+        self.totalBytes = bytes.count
+        var starts: [Int] = [0]
+        starts.reserveCapacity(max(16, bytes.count / 32))
+        bytes.withUnsafeBytes { raw in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+            for i in 0..<raw.count where base[i] == 0x0A {
+                starts.append(i + 1)
+            }
+        }
+        self.lineStarts = starts
+    }
+
+    func lineAndColumn(atUTF8Offset rawOffset: Int, in bytes: Data) -> (line: Int, column: Int) {
+        let clamped = min(max(0, rawOffset), totalBytes)
+        var lo = 0
+        var hi = lineStarts.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) >> 1
+            if lineStarts[mid] <= clamped {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        let lineStart = lineStarts[lo]
+        let column: Int
+        if clamped <= lineStart {
+            column = 1
+        } else {
+            let slice = bytes[bytes.index(bytes.startIndex, offsetBy: lineStart)..<bytes.index(bytes.startIndex, offsetBy: clamped)]
+            column = String(decoding: slice, as: UTF8.self).unicodeScalars.count + 1
+        }
+        return (lo + 1, column)
+    }
+}
+
 enum TidewayJSONCTextMetrics {
     static func lineAndColumn(atUTF8Offset rawOffset: Int, in bytes: Data) -> (line: Int, column: Int) {
         let clamped = min(max(0, rawOffset), bytes.count)
-        let prefix = Array(bytes.prefix(clamped))
-        let line = prefix.filter { $0 == 0x0A }.count + 1
-        let tail = prefix.lastIndex(of: 0x0A).map { Array(prefix[($0 + 1)...]) } ?? prefix
-        let column = String(decoding: tail, as: UTF8.self).unicodeScalars.count + 1
+        var line = 1
+        var lineStart = 0
+        bytes.withUnsafeBytes { raw in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+            for i in 0..<clamped where base[i] == 0x0A {
+                line += 1
+                lineStart = i + 1
+            }
+        }
+        let column: Int
+        if clamped <= lineStart {
+            column = 1
+        } else {
+            let slice = bytes[bytes.index(bytes.startIndex, offsetBy: lineStart)..<bytes.index(bytes.startIndex, offsetBy: clamped)]
+            column = String(decoding: slice, as: UTF8.self).unicodeScalars.count + 1
+        }
         return (line, column)
     }
 
@@ -126,6 +179,8 @@ enum TidewayJSONCTextMetrics {
         }
 
         var output = ""
+        output.reserveCapacity(text.utf8.count + text.utf8.count / 4)
+        var indentCache: [String] = [""]
         var indent = 0
         var atLineStart = true
         var pendingSpace = false
@@ -134,7 +189,10 @@ enum TidewayJSONCTextMetrics {
 
         func appendIndent() {
             if indent > 0 {
-                output.append(String(repeating: "  ", count: indent))
+                while indentCache.count <= indent {
+                    indentCache.append(indentCache[indentCache.count - 1] + "  ")
+                }
+                output.append(indentCache[indent])
             }
             atLineStart = false
         }
@@ -304,6 +362,7 @@ final class TidewayConfigTextEditorViewModel: ObservableObject, CustomReflectabl
     @Published private(set) var committedText: String = ""
     @Published private(set) var diagnostics: [TidewayTextDiagnosticItem] = []
     @Published private(set) var isValidating: Bool = false
+    @Published private(set) var isFormatting: Bool = false
     @Published private(set) var isSaving: Bool = false
     @Published var saveError: String? = nil
     @Published var showDiff: Bool = false
@@ -313,7 +372,9 @@ final class TidewayConfigTextEditorViewModel: ObservableObject, CustomReflectabl
     private var fragmentSpan: NativeByteSpan? = nil
     private var schemaBytesCache: Data? = nil
     private var validationTask: Task<Void, Never>? = nil
+    private var formatTask: Task<Void, Never>? = nil
     private var validationGeneration: UInt64 = 0
+    private var editGeneration: UInt64 = 0
 
     init(mode: TidewayTextEditorMode) {
         self.mode = mode
@@ -336,6 +397,10 @@ final class TidewayConfigTextEditorViewModel: ObservableObject, CustomReflectabl
     }
 
     func load(workspace: NativeAppWorkspace) {
+        formatTask?.cancel()
+        formatTask = nil
+        isFormatting = false
+        editGeneration &+= 1
         saveError = nil
         guard let snapshot = workspace.editor.snapshot else {
             saveError = "目前沒有已開啟的設定檔。"
@@ -381,25 +446,47 @@ final class TidewayConfigTextEditorViewModel: ObservableObject, CustomReflectabl
 
     func updateText(_ newValue: String, editor: NativeEditorController) {
         guard newValue != text else { return }
+        formatTask?.cancel()
+        formatTask = nil
+        isFormatting = false
+        editGeneration &+= 1
         text = newValue
         saveError = nil
         scheduleValidation(immediate: false, editor: editor)
     }
 
     func formatCurrentText(editor: NativeEditorController) {
-        guard let formatted = TidewayJSONCTextMetrics.formatJSONC(text) else {
-            saveError = "目前有 JSONC 語法錯誤，請先修正後再格式化。"
-            return
-        }
-        let trimmedFormatted = formatted.trimmingCharacters(in: .whitespacesAndNewlines)
-        switch mode {
-        case .document:
-            text = formatted
-        case .fragment:
-            text = trimmedFormatted
-        }
+        guard !isSaving else { return }
+        formatTask?.cancel()
+        let snapshotText = text
+        let expectedGen = editGeneration
+        let currentMode = mode
+        isFormatting = true
         saveError = nil
-        scheduleValidation(immediate: true, editor: editor)
+
+        formatTask = Task { @MainActor [weak self] in
+            let formatted = await Task.detached(priority: .userInitiated) {
+                TidewayJSONCTextMetrics.formatJSONC(snapshotText)
+            }.value
+            guard let self else { return }
+            self.isFormatting = false
+            self.formatTask = nil
+            guard !Task.isCancelled, self.editGeneration == expectedGen else { return }
+            guard let formatted else {
+                self.saveError = "目前有 JSONC 語法錯誤，請先修正後再格式化。"
+                return
+            }
+            let trimmedFormatted = formatted.trimmingCharacters(in: .whitespacesAndNewlines)
+            switch currentMode {
+            case .document:
+                self.text = formatted
+            case .fragment:
+                self.text = trimmedFormatted
+            }
+            self.editGeneration &+= 1
+            self.saveError = nil
+            self.scheduleValidation(immediate: true, editor: editor)
+        }
     }
 
     func jumpToDiagnostic(_ item: TidewayTextDiagnosticItem) {
@@ -453,6 +540,9 @@ final class TidewayConfigTextEditorViewModel: ObservableObject, CustomReflectabl
     func cancelTasks() {
         validationTask?.cancel()
         validationTask = nil
+        formatTask?.cancel()
+        formatTask = nil
+        isFormatting = false
     }
 
     private func scheduleValidation(immediate: Bool, editor: NativeEditorController) {
@@ -480,11 +570,12 @@ final class TidewayConfigTextEditorViewModel: ObservableObject, CustomReflectabl
 
     private func evaluateCandidate(_ candidateText: String, generation: UInt64, editor: NativeEditorController) async {
         let localBytes = Data(candidateText.utf8)
+        let lineIndex = TidewayUTF8LineIndex(bytes: localBytes)
         let parsed = NativeDocumentParser.parse(.init(localBytes))
         var collected: [TidewayTextDiagnosticItem] = []
 
         for diag in parsed.diagnostics {
-            let loc = TidewayJSONCTextMetrics.lineAndColumn(atUTF8Offset: diag.span.lower, in: localBytes)
+            let loc = lineIndex.lineAndColumn(atUTF8Offset: diag.span.lower, in: localBytes)
             collected.append(
                 TidewayTextDiagnosticItem(
                     severity: .error,
@@ -500,7 +591,7 @@ final class TidewayConfigTextEditorViewModel: ObservableObject, CustomReflectabl
         if case .fragment = mode, let doc = parsed.document {
             let rootNode = doc.nodes[doc.rootIndex]
             if rootNode.kind != .object {
-                let loc = TidewayJSONCTextMetrics.lineAndColumn(atUTF8Offset: rootNode.span.lower, in: localBytes)
+                let loc = lineIndex.lineAndColumn(atUTF8Offset: rootNode.span.lower, in: localBytes)
                 collected.append(
                     TidewayTextDiagnosticItem(
                         severity: .error,
@@ -517,7 +608,7 @@ final class TidewayConfigTextEditorViewModel: ObservableObject, CustomReflectabl
                     return outside && token.kind != .whitespace && token.kind != .byteOrderMark
                 }
                 if let bad = outsideNonWhitespace {
-                    let loc = TidewayJSONCTextMetrics.lineAndColumn(atUTF8Offset: bad.span.lower, in: localBytes)
+                    let loc = lineIndex.lineAndColumn(atUTF8Offset: bad.span.lower, in: localBytes)
                     collected.append(
                         TidewayTextDiagnosticItem(
                             severity: .error,
@@ -582,7 +673,7 @@ final class TidewayConfigTextEditorViewModel: ObservableObject, CustomReflectabl
                 for sDiag in schemaDiags {
                     switch mode {
                     case .document:
-                        let loc = TidewayJSONCTextMetrics.lineAndColumn(atUTF8Offset: sDiag.span.lower, in: localBytes)
+                        let loc = lineIndex.lineAndColumn(atUTF8Offset: sDiag.span.lower, in: localBytes)
                         collected.append(
                             TidewayTextDiagnosticItem(
                                 severity: sDiag.isError ? .error : .warning,
@@ -600,7 +691,7 @@ final class TidewayConfigTextEditorViewModel: ObservableObject, CustomReflectabl
                             let localLower = min(fragmentRootSpanUpper, max(fragmentRootSpanLower, (rawLower - fragmentOffset) + fragmentRootSpanLower))
                             let localUpper = min(fragmentRootSpanUpper, max(localLower, (rawUpper - fragmentOffset) + fragmentRootSpanLower))
                             if let localSpan = try? NativeByteSpan(localLower, localUpper) {
-                                let loc = TidewayJSONCTextMetrics.lineAndColumn(atUTF8Offset: localLower, in: localBytes)
+                                let loc = lineIndex.lineAndColumn(atUTF8Offset: localLower, in: localBytes)
                                 collected.append(
                                     TidewayTextDiagnosticItem(
                                         severity: sDiag.isError ? .error : .warning,
@@ -614,7 +705,7 @@ final class TidewayConfigTextEditorViewModel: ObservableObject, CustomReflectabl
                             }
                         } else if let anchorSpan = (try? NativeByteSpan(min(localBytes.count, max(0, fragmentRootSpanLower)), min(localBytes.count, max(0, fragmentRootSpanLower)))) ?? (try? NativeByteSpan(0, 0)) {
                             let anchorOffset = min(localBytes.count, max(0, fragmentRootSpanLower))
-                            let loc = TidewayJSONCTextMetrics.lineAndColumn(atUTF8Offset: anchorOffset, in: localBytes)
+                            let loc = lineIndex.lineAndColumn(atUTF8Offset: anchorOffset, in: localBytes)
                             let pointerLabel = sDiag.instancePointer.isEmpty ? "設定根節點" : sDiag.instancePointer
                             collected.append(
                                 TidewayTextDiagnosticItem(
@@ -711,7 +802,7 @@ struct TidewayConfigTextEditorSheet: View {
                 Label("格式化（保留註解）", systemImage: "text.alignleft")
             }
             .buttonStyle(.bordered)
-            .disabled(viewModel.isSaving)
+            .disabled(viewModel.isSaving || viewModel.isFormatting)
 
             Toggle(isOn: $viewModel.showDiff) {
                 Label("比對差異", systemImage: "arrow.left.arrow.right")
@@ -868,7 +959,7 @@ struct TidewayConfigTextEditorSheet: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(viewModel.hasSyntaxErrors || viewModel.isSaving)
+            .disabled(viewModel.hasSyntaxErrors || viewModel.isSaving || viewModel.isFormatting)
             .accessibilityIdentifier("tideway-jsonc-save-reload")
         }
         .padding(.horizontal, 16)
@@ -1004,10 +1095,50 @@ private struct TidewayJSONCTextView: NSViewRepresentable {
                 .foregroundColor: NSColor.textColor
             ], range: fullRange)
 
-            let parsed = NativeDocumentParser.parse(.init(Data(current.utf8)))
+            let utf8Bytes = Data(current.utf8)
+            let parsed = NativeDocumentParser.parse(.init(utf8Bytes))
             let tokens = parsed.rawTokens
+            let utf8View = current.utf8
+            let totalUTF8 = utf8View.count
+            var cursorUTF8Index = utf8View.startIndex
+            var cursorUTF8Offset = 0
+            var cursorUTF16Offset = 0
+
+            func advanceUTF16(to targetUTF8Offset: Int) -> Int {
+                let clamped = min(max(0, targetUTF8Offset), totalUTF8)
+                if clamped < cursorUTF8Offset {
+                    cursorUTF8Index = utf8View.startIndex
+                    cursorUTF8Offset = 0
+                    cursorUTF16Offset = 0
+                }
+                while cursorUTF8Offset < clamped {
+                    let b = utf8View[cursorUTF8Index]
+                    let step8: Int
+                    let step16: Int
+                    if b < 0x80 {
+                        step8 = 1; step16 = 1
+                    } else if b < 0xE0 {
+                        step8 = 2; step16 = 1
+                    } else if b < 0xF0 {
+                        step8 = 3; step16 = 1
+                    } else {
+                        step8 = 4; step16 = 2
+                    }
+                    let remaining = totalUTF8 - cursorUTF8Offset
+                    if step8 > remaining || cursorUTF8Offset + step8 > clamped {
+                        break
+                    }
+                    utf8View.formIndex(&cursorUTF8Index, offsetBy: step8)
+                    cursorUTF8Offset += step8
+                    cursorUTF16Offset += step16
+                }
+                return cursorUTF16Offset
+            }
+
             for (idx, token) in tokens.enumerated() {
-                let range = TidewayJSONCTextMetrics.utf16Range(for: token.span, in: current)
+                let start16 = advanceUTF16(to: token.span.lower)
+                let end16 = advanceUTF16(to: token.span.upper)
+                let range = NSRange(location: start16, length: max(0, end16 - start16))
                 guard range.length > 0, NSMaxRange(range) <= fullRange.length else { continue }
                 switch token.kind {
                 case .lineComment, .blockComment:

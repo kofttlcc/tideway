@@ -37,6 +37,7 @@ package enum NativeEdit: Sendable {
     case renameMember(NativeNodeReference, keyToken: Data)
     case insertElement(parent: NativeNodeReference, token: Data, beforeIndex: Int?)
     case removeElement(NativeNodeReference)
+    case mutateElements(parent: NativeNodeReference, removedElementIDs: [UInt64], appendedTokens: [Data])
     case moveElement(NativeNodeReference, toIndexAfterRemoval: Int)
     case reorderMembers(parent: NativeNodeReference, memberIDs: [UInt64])
     case switchType(parent: NativeNodeReference, plan: NativeBranchPlan)
@@ -184,6 +185,10 @@ struct NativeEditPlanner {
                 throw NativeDocumentFailure.wrongKind
             }
             try remove(i, preferPreviousComma: true, acknowledgement: false)
+        case let .mutateElements(parent, removedIDs, appendedTokens):
+            let p = try index(parent)
+            guard document.nodes[p].kind == .array else { throw NativeDocumentFailure.wrongKind }
+            try mutateArrayElements(parent: p, removedIDs: removedIDs, appendedTokens: appendedTokens)
         case let .moveElement(ref, destination):
             let i = try index(ref)
             guard let parent = document.nodes[i].parentIndex, document.nodes[parent].kind == .array else {
@@ -402,6 +407,72 @@ struct NativeEditPlanner {
                 plan.patches[tailPatch] = .init(old.oldSpan, replacement)
             } else {
                 // Aggregate insertion avoids equal-offset patches for a multi-field branch.
+                try insertAtom(parent: parent, token: newAtoms, position: children.count)
+            }
+        }
+    }
+
+    mutating func mutateArrayElements(parent: Int, removedIDs: [UInt64], appendedTokens: [Data]) throws {
+        let children = document.nodes[parent].childIndices
+        let removedSet = Set(removedIDs)
+        guard removedSet.count == removedIDs.count,
+              removedSet.isSubset(of: Set(children.map { document.nodes[$0].id })) else {
+            throw NativeDocumentFailure.invalidOrder
+        }
+        var newAtoms = Data()
+        for (idx, token) in appendedTokens.enumerated() {
+            _ = try literal(token)
+            if idx > 0 { newAtoms.append(44) }
+            newAtoms.append(token)
+        }
+        guard !removedSet.isEmpty || !newAtoms.isEmpty else { return }
+
+        if removedSet.count == children.count {
+            let container = document.nodes[parent]
+            let interior = NativeByteSpan(unchecked: document.tokens[container.tokenIndex].span.upper, container.span.upper - 1)
+            var replacement = try commentsRetained(in: interior)
+            replacement.append(newAtoms)
+            plan.patches.append(.init(interior, replacement))
+            for child in children {
+                try archive(child, acknowledgement: false)
+            }
+            return
+        }
+
+        var tailPatch: Int?
+        var position = 0
+        while position < children.count {
+            guard removedSet.contains(document.nodes[children[position]].id) else { position += 1; continue }
+            let first = position
+            while position + 1 < children.count && removedSet.contains(document.nodes[children[position + 1]].id) { position += 1 }
+            let last = position
+            var lower = document.atomSpan(children[first]).lower
+            var upper = document.atomSpan(children[last]).upper
+            if last < children.count - 1, let comma = document.nodes[children[last]].followingCommaToken {
+                upper = document.tokens[comma].span.upper
+            } else {
+                guard first > 0, let comma = document.nodes[children[first - 1]].followingCommaToken else {
+                    throw NativeDocumentFailure.invalidOrder
+                }
+                lower = document.tokens[comma].span.lower
+                if let trailing = document.nodes[children[last]].followingCommaToken {
+                    upper = document.tokens[trailing].span.upper
+                }
+                tailPatch = plan.patches.count
+            }
+            let span = NativeByteSpan(unchecked: lower, upper)
+            plan.patches.append(.init(span, try commentsRetained(in: span)))
+            for i in first...last {
+                try archive(children[i], acknowledgement: false)
+            }
+            position += 1
+        }
+        if !newAtoms.isEmpty {
+            if let tailPatch {
+                let old = plan.patches[tailPatch]
+                var replacement = Data([44]); replacement.append(old.replacement); replacement.append(newAtoms)
+                plan.patches[tailPatch] = .init(old.oldSpan, replacement)
+            } else {
                 try insertAtom(parent: parent, token: newAtoms, position: children.count)
             }
         }

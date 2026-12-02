@@ -1409,37 +1409,92 @@ package enum TidewayCSTModel {
         try await cleanupRemovedTagsFromGroupsAndRoutes(editor, removedTags: [trimmed])
     }
 
+    package struct TidewayCSTNodeToken: Equatable, Sendable {
+        package let tag: String
+        package let type: String
+        package let isEndpoint: Bool
+        package let jsonToken: Data
+
+        package init(tag: String, type: String, isEndpoint: Bool, jsonToken: Data) {
+            self.tag = tag
+            self.type = type
+            self.isEndpoint = isEndpoint
+            self.jsonToken = jsonToken
+        }
+    }
+
     package static func replaceSubscriptionNodes(
         _ editor: NativeEditorController,
         previousTags: [String],
         newOutboundJSONObjects: [[String: Any]],
         attachToGroups: [String] = ["Proxy"]
     ) async throws -> [String] {
-        try await ensureBaseScaffolding(editor)
-
-        var seenTags = Set<String>()
-        var sanitizedNodes: [(tag: String, isEndpoint: Bool, object: [String: Any])] = []
+        var tokens: [TidewayCSTNodeToken] = []
+        tokens.reserveCapacity(newOutboundJSONObjects.count)
         for rawObj in newOutboundJSONObjects {
             guard let type = rawObj["type"] as? String, !type.isEmpty,
                   !nonNodeOutboundTypes.contains(type),
                   let tag = rawObj["tag"] as? String, !tag.isEmpty else {
                 continue
             }
-            if seenTags.contains(tag) { continue }
-            seenTags.insert(tag)
-            sanitizedNodes.append((tag: tag, isEndpoint: type == "wireguard", object: rawObj))
+            let data = try objectToken(rawObj)
+            tokens.append(TidewayCSTNodeToken(tag: tag, type: type, isEndpoint: type == "wireguard", jsonToken: data))
+        }
+        return try await replaceSubscriptionNodeTokens(
+            editor,
+            previousTags: previousTags,
+            newNodeTokens: tokens,
+            attachToGroups: attachToGroups
+        )
+    }
+
+    package static func replaceSubscriptionNodeTokens(
+        _ editor: NativeEditorController,
+        previousTags: [String],
+        newNodeTokens: [TidewayCSTNodeToken],
+        attachToGroups: [String] = ["Proxy"]
+    ) async throws -> [String] {
+        try await ensureBaseScaffolding(editor)
+
+        var seenTags = Set<String>()
+        var outboundTokens: [Data] = []
+        var endpointTokens: [Data] = []
+        var newTags: [String] = []
+        newTags.reserveCapacity(newNodeTokens.count)
+
+        for entry in newNodeTokens {
+            guard !entry.type.isEmpty,
+                  !nonNodeOutboundTypes.contains(entry.type),
+                  !entry.tag.isEmpty,
+                  seenTags.insert(entry.tag).inserted else {
+                continue
+            }
+            newTags.append(entry.tag)
+            if entry.isEndpoint || entry.type == "wireguard" {
+                endpointTokens.append(entry.jsonToken)
+            } else {
+                outboundTokens.append(entry.jsonToken)
+            }
         }
 
-        let newTags = sanitizedNodes.map(\.tag)
         let tagsToRemoveBeforeInsert = Set(previousTags).union(seenTags)
 
-        // Remove previous nodes from /outbounds and /endpoints
-        try await removeNodeTags(editor, tags: tagsToRemoveBeforeInsert)
-
-        // Append new nodes
-        for entry in sanitizedNodes {
-            try await appendNodeObject(editor, object: entry.object, isEndpoint: entry.isEndpoint)
-        }
+        try await batchMutateNodeCollection(
+            editor,
+            collectionPointer: "/outbounds",
+            collectionKey: "outbounds",
+            removedTags: tagsToRemoveBeforeInsert,
+            isEndpoint: false,
+            appendedTokens: outboundTokens
+        )
+        try await batchMutateNodeCollection(
+            editor,
+            collectionPointer: "/endpoints",
+            collectionKey: "endpoints",
+            removedTags: tagsToRemoveBeforeInsert,
+            isEndpoint: true,
+            appendedTokens: endpointTokens
+        )
 
         // Update target groups
         let removedSet = Set(previousTags)
@@ -1461,6 +1516,29 @@ package enum TidewayCSTModel {
         newOutboundJSONObjects: [[String: Any]],
         attachToGroups: [String] = ["Proxy"]
     ) async throws -> [String] {
+        var tokens: [TidewayCSTNodeToken] = []
+        tokens.reserveCapacity(newOutboundJSONObjects.count)
+        for rawObj in newOutboundJSONObjects {
+            guard let type = rawObj["type"] as? String, !type.isEmpty,
+                  !nonNodeOutboundTypes.contains(type),
+                  let tag = rawObj["tag"] as? String else {
+                continue
+            }
+            let data = try objectToken(rawObj)
+            tokens.append(TidewayCSTNodeToken(tag: tag, type: type, isEndpoint: type == "wireguard", jsonToken: data))
+        }
+        return try await appendImportedNodeTokens(
+            editor,
+            newNodeTokens: tokens,
+            attachToGroups: attachToGroups
+        )
+    }
+
+    package static func appendImportedNodeTokens(
+        _ editor: NativeEditorController,
+        newNodeTokens: [TidewayCSTNodeToken],
+        attachToGroups: [String] = ["Proxy"]
+    ) async throws -> [String] {
         try await ensureBaseScaffolding(editor)
 
         var usedTags = Set<String>(["DIRECT", "REJECT"])
@@ -1480,13 +1558,14 @@ package enum TidewayCSTModel {
         }
 
         var addedTags: [String] = []
-        for rawObj in newOutboundJSONObjects {
-            guard let type = rawObj["type"] as? String, !type.isEmpty,
-                  !nonNodeOutboundTypes.contains(type),
-                  let rawTag = rawObj["tag"] as? String else {
+        var outboundTokens: [Data] = []
+        var endpointTokens: [Data] = []
+        for entry in newNodeTokens {
+            guard !entry.type.isEmpty,
+                  !nonNodeOutboundTypes.contains(entry.type) else {
                 continue
             }
-            let base = rawTag.trimmingCharacters(in: .whitespacesAndNewlines)
+            let base = entry.tag.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !base.isEmpty else { continue }
 
             var resolvedTag = base
@@ -1499,11 +1578,40 @@ package enum TidewayCSTModel {
             }
             usedTags.insert(resolvedTag)
 
-            var obj = rawObj
-            obj["tag"] = resolvedTag
-            try await appendNodeObject(editor, object: obj, isEndpoint: type == "wireguard")
+            let finalToken: Data
+            if resolvedTag == entry.tag {
+                finalToken = entry.jsonToken
+            } else if var obj = (try? JSONSerialization.jsonObject(with: entry.jsonToken)) as? [String: Any] {
+                obj["tag"] = resolvedTag
+                finalToken = try objectToken(obj)
+            } else {
+                continue
+            }
+
+            if entry.isEndpoint || entry.type == "wireguard" {
+                endpointTokens.append(finalToken)
+            } else {
+                outboundTokens.append(finalToken)
+            }
             addedTags.append(resolvedTag)
         }
+
+        try await batchMutateNodeCollection(
+            editor,
+            collectionPointer: "/outbounds",
+            collectionKey: "outbounds",
+            removedTags: [],
+            isEndpoint: false,
+            appendedTokens: outboundTokens
+        )
+        try await batchMutateNodeCollection(
+            editor,
+            collectionPointer: "/endpoints",
+            collectionKey: "endpoints",
+            removedTags: [],
+            isEndpoint: true,
+            appendedTokens: endpointTokens
+        )
 
         if !addedTags.isEmpty {
             for groupTag in attachToGroups {
@@ -2312,25 +2420,68 @@ package enum TidewayCSTModel {
         }
     }
 
+    private static func batchMutateNodeCollection(
+        _ editor: NativeEditorController,
+        collectionPointer: String,
+        collectionKey: String,
+        removedTags: Set<String>,
+        isEndpoint: Bool,
+        appendedTokens: [Data]
+    ) async throws {
+        guard !removedTags.isEmpty || !appendedTokens.isEmpty else { return }
+        guard let existing = decodeArray(editor, pointer: collectionPointer) else {
+            guard !appendedTokens.isEmpty else { return }
+            var arrayBytes = Data([91]) // '['
+            for (idx, token) in appendedTokens.enumerated() {
+                if idx > 0 { arrayBytes.append(44) }
+                arrayBytes.append(token)
+            }
+            arrayBytes.append(93) // ']'
+            let rootRef = try editor.unique("")
+            let member = try newMember(collectionKey, token: arrayBytes)
+            try await commitStep(editor, edits: [.insertMember(parent: rootRef, member: member, beforeMemberID: nil)])
+            return
+        }
+
+        var removedIDs: [UInt64] = []
+        if !removedTags.isEmpty {
+            for (idx, item) in existing.enumerated() {
+                let tag = (item["tag"] as? String) ?? ""
+                let type = (item["type"] as? String) ?? ""
+                let matches = isEndpoint
+                    ? (removedTags.contains(tag) && type == "wireguard")
+                    : (removedTags.contains(tag) && !nonNodeOutboundTypes.contains(type))
+                if matches {
+                    let ref = try editor.unique("\(collectionPointer)/\(idx)")
+                    removedIDs.append(ref.entryOrElementID)
+                }
+            }
+        }
+        guard !removedIDs.isEmpty || !appendedTokens.isEmpty else { return }
+        let arrayRef = try editor.unique(collectionPointer)
+        try await commitStep(editor, edits: [
+            .mutateElements(parent: arrayRef, removedElementIDs: removedIDs, appendedTokens: appendedTokens)
+        ])
+    }
+
     private static func removeNodeTags(_ editor: NativeEditorController, tags: Set<String>) async throws {
         guard !tags.isEmpty else { return }
-        while let outbounds = decodeArray(editor, pointer: "/outbounds"),
-              let idx = outbounds.lastIndex(where: {
-                  let tag = ($0["tag"] as? String) ?? ""
-                  let type = ($0["type"] as? String) ?? ""
-                  return tags.contains(tag) && !nonNodeOutboundTypes.contains(type)
-              }) {
-            let ref = try editor.unique("/outbounds/\(idx)")
-            try await commitStep(editor, edits: [.removeElement(ref)])
-        }
-        while let endpoints = decodeArray(editor, pointer: "/endpoints"),
-              let idx = endpoints.lastIndex(where: {
-                  let tag = ($0["tag"] as? String) ?? ""
-                  return tags.contains(tag) && ($0["type"] as? String) == "wireguard"
-              }) {
-            let ref = try editor.unique("/endpoints/\(idx)")
-            try await commitStep(editor, edits: [.removeElement(ref)])
-        }
+        try await batchMutateNodeCollection(
+            editor,
+            collectionPointer: "/outbounds",
+            collectionKey: "outbounds",
+            removedTags: tags,
+            isEndpoint: false,
+            appendedTokens: []
+        )
+        try await batchMutateNodeCollection(
+            editor,
+            collectionPointer: "/endpoints",
+            collectionKey: "endpoints",
+            removedTags: tags,
+            isEndpoint: true,
+            appendedTokens: []
+        )
     }
 
     private static func attachTagsToGroup(

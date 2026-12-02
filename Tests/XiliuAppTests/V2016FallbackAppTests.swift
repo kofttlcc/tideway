@@ -659,11 +659,11 @@ struct V2016FallbackAppTests {
         await ws.tideway.unpinFallbackGroup("Failover")
         #expect(ws.tideway.pinnedFallbackGroups["Failover"] == nil)
 
-        // 4. testPolicyGroup on .fallback runs both connectivity probe and live core URLTest
+        // 4. testPolicyGroup on .fallback runs dual-round connectivity probe without triggering redundant 3rd-round Clash URLTest
         await ws.tideway.testPolicyGroup("Failover")
         #expect(ws.tideway.nodeTestResults["US-Primary"]?.reachable == true)
         #expect(ws.tideway.nodeTestResults["HK-Backup"]?.reachable == true)
-        #expect(harness.urlTestCalls.contains("Failover"))
+        #expect(!harness.urlTestCalls.contains("Failover"))
 
         // 5. promoteMemberToPrimary reorders #1, saves, hot-reloads via eligibleTUN, and clears pin
         await ws.tideway.selectNodeInGroup(groupTag: "Failover", memberTag: "HK-Backup")

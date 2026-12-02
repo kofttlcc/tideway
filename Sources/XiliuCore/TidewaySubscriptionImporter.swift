@@ -65,9 +65,24 @@ public struct TidewaySubscriptionUserinfo: Codable, Equatable, Sendable {
     }
 }
 
+public struct TidewayParsedNodeToken: Equatable, Sendable {
+    public let tag: String
+    public let type: String
+    public let isEndpoint: Bool
+    public let jsonToken: Data
+
+    public init(tag: String, type: String, isEndpoint: Bool, jsonToken: Data) {
+        self.tag = tag
+        self.type = type
+        self.isEndpoint = isEndpoint
+        self.jsonToken = jsonToken
+    }
+}
+
 public struct TidewaySubscriptionParseResult: Equatable, Sendable {
     public let format: TidewaySubscriptionFormatKind
     public let encodedNodesJSON: Data
+    public let nodeTokens: [TidewayParsedNodeToken]
     public let nodeCount: Int
     public let excludedCount: Int
     public let warnings: [String]
@@ -77,10 +92,12 @@ public struct TidewaySubscriptionParseResult: Equatable, Sendable {
         encodedNodesJSON: Data,
         nodeCount: Int,
         excludedCount: Int = 0,
-        warnings: [String] = []
+        warnings: [String] = [],
+        nodeTokens: [TidewayParsedNodeToken] = []
     ) {
         self.format = format
         self.encodedNodesJSON = encodedNodesJSON
+        self.nodeTokens = nodeTokens
         self.nodeCount = nodeCount
         self.excludedCount = excludedCount
         self.warnings = warnings
@@ -281,13 +298,33 @@ public enum TidewaySubscriptionImporter {
             throw XiliuError.invalid("未從訂閱來源解析出支援的代理節點")
         }
         let deduped = deduplicateTags(in: filtered.kept, reservedTags: reservedTags)
-        let encoded = try JSONSerialization.data(withJSONObject: deduped)
+        var nodeTokens: [TidewayParsedNodeToken] = []
+        nodeTokens.reserveCapacity(deduped.count)
+        var encodedArray = Data([91]) // '['
+        for (idx, node) in deduped.enumerated() {
+            let tokenData = try JSONSerialization.data(
+                withJSONObject: node,
+                options: [.sortedKeys, .withoutEscapingSlashes]
+            )
+            if idx > 0 { encodedArray.append(44) }
+            encodedArray.append(tokenData)
+            let tag = (node["tag"] as? String) ?? ""
+            let type = (node["type"] as? String) ?? ""
+            nodeTokens.append(TidewayParsedNodeToken(
+                tag: tag,
+                type: type,
+                isEndpoint: type == "wireguard",
+                jsonToken: tokenData
+            ))
+        }
+        encodedArray.append(93) // ']'
         return TidewaySubscriptionParseResult(
             format: format,
-            encodedNodesJSON: encoded,
+            encodedNodesJSON: encodedArray,
             nodeCount: deduped.count,
             excludedCount: filtered.excludedCount,
-            warnings: warnings
+            warnings: warnings,
+            nodeTokens: nodeTokens
         )
     }
 
@@ -384,7 +421,8 @@ public enum TidewaySubscriptionImporter {
                 encodedNodesJSON: inner.encodedNodesJSON,
                 nodeCount: inner.nodeCount,
                 excludedCount: inner.excludedCount,
-                warnings: inner.warnings
+                warnings: inner.warnings,
+                nodeTokens: inner.nodeTokens
             )
         }
 

@@ -8,7 +8,7 @@
 | **下游依賴（Downstream）** | `WP-14` |
 | **工作分支（Branch）** | `feat/tideway-v21-upgrade` |
 | **標準提交訊息（Commit Message）** | `perf(workflow): single-parse reload, batched cst subscription import, parallel urltest, srs compile, O(N) editor metrics` |
-| **目前狀態（Status）** | `PENDING` |
+| **目前狀態（Status）** | `DONE_REMOTE` |
 
 ---
 

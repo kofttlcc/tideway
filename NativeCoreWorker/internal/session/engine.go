@@ -299,7 +299,7 @@ func (e *Engine) Start(ctx context.Context, raw []byte, workingDir string, tunOw
 	e.op.Lock()
 	defer e.op.Unlock()
 
-	return e.startLocked(ctx, raw, workingDir, tunOwner)
+	return e.startLockedWithOptions(ctx, raw, workingDir, tunOwner, nil)
 }
 
 func (e *Engine) validatePrincipalLocked() error {
@@ -319,7 +319,7 @@ func (e *Engine) validatePrincipalLocked() error {
 	return nil
 }
 
-func (e *Engine) startLocked(ctx context.Context, raw []byte, workingDir string, tunOwner *platform.OwnedTUNFD) error {
+func (e *Engine) startLockedWithOptions(ctx context.Context, raw []byte, workingDir string, tunOwner *platform.OwnedTUNFD, preParsed *option.Options) error {
 	closeUnowned := func() error {
 		if tunOwner != nil {
 			err := tunOwner.CloseDescriptor()
@@ -419,9 +419,14 @@ func (e *Engine) startLocked(ctx context.Context, raw []byte, workingDir string,
 	if err != nil {
 		return failBeforeRun(fmt.Errorf("%w: %v", ErrInvalidConfig, err), false)
 	}
-	opts, err := json.UnmarshalExtendedContext[option.Options](ctxCore, raw)
-	if err != nil {
-		return failBeforeRun(fmt.Errorf("%w: %v", ErrInvalidConfig, err), false)
+	var opts option.Options
+	if preParsed != nil {
+		opts = *preParsed
+	} else {
+		opts, err = json.UnmarshalExtendedContext[option.Options](ctxCore, raw)
+		if err != nil {
+			return failBeforeRun(fmt.Errorf("%w: %v", ErrInvalidConfig, err), false)
+		}
 	}
 	normalizeRuntimeOptions(&opts, hasTUNFD)
 	if configUsesProcessMatchingRules(&opts) {
@@ -573,7 +578,8 @@ func (e *Engine) Reload(ctx context.Context, raw []byte, workingDir string, tunO
 		return errors.Join(principalErr, closeUnowned())
 	}
 
-	if _, err := parseOptions(ctx, raw, workingDir); err != nil {
+	parsedOpts, err := parseOptions(ctx, raw, workingDir)
+	if err != nil {
 		e.mu.Lock()
 		e.recordFirstErrorLocked(err)
 		e.mu.Unlock()
@@ -588,7 +594,7 @@ func (e *Engine) Reload(ctx context.Context, raw []byte, workingDir string, tunO
 	}
 	debug.FreeOSMemory()
 
-	err := e.startLocked(ctx, raw, workingDir, tunOwner)
+	err = e.startLockedWithOptions(ctx, raw, workingDir, tunOwner, &parsedOpts)
 	debug.FreeOSMemory()
 	return err
 }
