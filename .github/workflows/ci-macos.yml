@@ -140,7 +140,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: tideway-go-core-arm64
-          path: .
+          path: Vendor
 
       - name: Prepare CI scratch lock wrapper and executable permissions
         run: |
