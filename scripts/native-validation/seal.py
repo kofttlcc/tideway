@@ -13,8 +13,8 @@ R = Path(__file__).resolve().parents[2]
 E = R / 'docs/evidence/v3-s2-validation-1'
 B = R / '.build/v3-s2-validation-1'
 SCOPES = [
-    R / 'Sources/XiliuNativeValidation',
-    R / 'Tests/XiliuNativeValidationChecks',
+    R / 'Sources/TidewayNativeValidation',
+    R / 'Tests/TidewayNativeValidationChecks',
     R / 'scripts/native-validation', E, B,
 ]
 OS_SOURCES = [
@@ -147,7 +147,7 @@ def main():
         batches.append(batch)
 
     names = []
-    for path in sorted((R / 'Tests/XiliuNativeValidationChecks').glob('*.swift')):
+    for path in sorted((R / 'Tests/TidewayNativeValidationChecks').glob('*.swift')):
         names += re.findall(r'h\.check\("([^"\n]+)"', path.read_text())
     assert len(names) == len(set(names)) == 30
     assert set(names) == set(latest_checks)
@@ -180,7 +180,7 @@ def main():
     assert schema_input['sha256'] == fixed_schema['sha256'] and schema_input['byte_count'] == fixed_schema['byte_count']
 
     forbidden = re.compile(r'\b(?:Process\(|FileManager|FileHandle|URLSession|UserDefaults|SecKey|SecItem|getenv\(|setenv\(|socket\(|SQLite)|(?:Data|String)\(contentsOf|\b(?:Double|Float)\(')
-    source_files = sorted((R / 'Sources/XiliuNativeValidation').glob('*.swift'))
+    source_files = sorted((R / 'Sources/TidewayNativeValidation').glob('*.swift'))
     assert len(source_files) == 10
     violations = []
     for path in source_files:
@@ -188,7 +188,7 @@ def main():
             if forbidden.search(line):
                 violations.append({'path': rel(path), 'line': lineno})
     assert not violations, ('product IO/numeric primitive found', violations)
-    model = (R / 'Sources/XiliuNativeValidation/Model.swift').read_text()
+    model = (R / 'Sources/TidewayNativeValidation/Model.swift').read_text()
     assert 'package let coreChecked: Bool = false' in model and 'package let canApply: Bool = false' in model
     documentation = [E / name for name in ['README.md', 'acceptance.md', 'B-integration.md', 'decisions-proposals.md', 'source-proof.md']]
     doc_checks = []

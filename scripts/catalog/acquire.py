@@ -46,7 +46,7 @@ def retrieve(url, path, limit=16*1024*1024):
         row.update(status='cached', sha256=digest(data), bytes=len(data))
         return data, row
     try:
-        request = urllib.request.Request(url, headers={'User-Agent':'Xiliu-S0-A-catalog', 'Accept':'application/vnd.github+json'})
+        request = urllib.request.Request(url, headers={'User-Agent':'Tideway-S0-A-catalog', 'Accept':'application/vnd.github+json'})
         with urllib.request.urlopen(request, timeout=40) as response:
             data = response.read(limit+1)
             row.update(http_status=response.status, final_url=response.url)

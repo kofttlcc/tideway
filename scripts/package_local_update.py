@@ -26,12 +26,12 @@ from _apfs_cow import clone_file
 from package_local_self_use import prelude, shell_literal
 from signing_policy import context, inspect, requirement as signing_requirement
 
-BASE = "/Library/Application Support/XiliuLocal"
-SERVICE = "local.xiliu.native.tunhelper"
+BASE = "/Library/Application Support/TidewayLocal"
+SERVICE = "local.tideway.native.tunhelper"
 DAEMON = "/Library/LaunchDaemons/" + SERVICE + ".plist"
 RELEASE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$")
 RELATIVE = {
-    "app": "Contents/MacOS/XiliuApp",
+    "app": "Contents/MacOS/TidewayApp",
     "coreworker": "Contents/Helpers/NativeCoreWorker",
     "agent": "Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent",
     "helper": "Contents/Library/LaunchServices/NativeTUNHelper",
@@ -139,9 +139,9 @@ def metadata_template(
     version_root = BASE + "/versions/" + rel
     tmpl: dict[str, object] = {
         "release": rel,
-        "installedApp": version_root + "/Xiliu.app",
+        "installedApp": version_root + "/Tideway.app",
         "service": SERVICE,
-        "installerFile": "Xiliu-local-update.pkg",
+        "installerFile": "Tideway-local-update.pkg",
         "requiresDeveloperCertificate": mode == "development",
         "initialTUNApply": False,
         "updateOnly": True,
@@ -184,8 +184,8 @@ def validate_final_pins(package: dict, expected: dict, app: Path, mode: str = "a
             )
         if mode == "development":
             require(pin.get("mode") == mode and pin.get("team") == team, "mixed signing policy in final package")
-    require(identities["app"].get("identifier") == "local.xiliu.app.native.development", "fixed App identifier")
-    require(identities["coreworker"].get("identifier") == "local.xiliu.native.coreworker", "fixed coreworker identifier")
+    require(identities["app"].get("identifier") == "local.tideway.app.native.development", "fixed App identifier")
+    require(identities["coreworker"].get("identifier") == "local.tideway.native.coreworker", "fixed coreworker identifier")
     require(identities["helper"].get("identifier") == SERVICE, "fixed helper identifier")
     if "agent" in expected and expected["agent"].get("identifier"):
         require(identities["agent"]["identifier"] == expected["agent"]["identifier"], "mandatory agent identifier mismatch")
@@ -236,7 +236,7 @@ def scripts_text(
 ) -> dict[str, str]:
     require(operation in {"update", "rollback", "disable", "enable"}, "fixed operation only")
     version_root = BASE + "/versions/" + release
-    helper_bin = version_root + "/Xiliu.app/Contents/Library/LaunchServices/NativeTUNHelper"
+    helper_bin = version_root + "/Tideway.app/Contents/Library/LaunchServices/NativeTUNHelper"
     parents = ["/", "/Library", "/Library/Application Support", "/Library/LaunchDaemons", BASE, BASE + "/versions"]
     common = prelude() + "".join("protect_directory " + shell_literal(path) + "\n" for path in parents)
     pre = common
@@ -263,10 +263,10 @@ def scripts_text(
         "protect_directory " + shell_literal(path) + "\n"
         for path in [
             version_root,
-            version_root + "/Xiliu.app",
-            version_root + "/Xiliu.app/Contents",
-            version_root + "/Xiliu.app/Contents/Library",
-            version_root + "/Xiliu.app/Contents/Library/LaunchServices",
+            version_root + "/Tideway.app",
+            version_root + "/Tideway.app/Contents",
+            version_root + "/Tideway.app/Contents/Library",
+            version_root + "/Tideway.app/Contents/Library/LaunchServices",
         ]
     )
     post += hash_guard(helper_bin, helper["sha256"])
@@ -306,7 +306,7 @@ def copy_inventory(source: Path, destination: Path, files: dict, directories: di
 def build_delivery(args: argparse.Namespace) -> dict[str, object]:
     app = canonical_path(args.sealed_app)
     package_path = canonical_path(args.final_package)
-    require(app.name == "Xiliu.app" and app.is_relative_to(PREPARATION_ROOT) and package_path.is_relative_to(PREPARATION_ROOT), "owned candidate inputs inside workspace required")
+    require(app.name == "Tideway.app" and app.is_relative_to(PREPARATION_ROOT) and package_path.is_relative_to(PREPARATION_ROOT), "owned candidate inputs inside workspace required")
 
     mode = getattr(args, "signing_mode", "ad-hoc")
     team = getattr(args, "expected_team", None)
@@ -328,7 +328,7 @@ def build_delivery(args: argparse.Namespace) -> dict[str, object]:
         require(args.release == new_release, "--release differs from LocalInstallPreparation.json")
     prev_release = args.previous_release or prep_prev
 
-    require(plistlib.loads(read_regular(app / "Contents/Info.plist", 1024 * 1024)).get("XiliuTUNInstallationMode") == "local", "local installation mode required")
+    require(plistlib.loads(read_regular(app / "Contents/Info.plist", 1024 * 1024)).get("TidewayTUNInstallationMode") == "local", "local installation mode required")
 
     product_core = json.loads(read_regular(PREPARATION_ROOT / "Vendor/product-core.json", 1024 * 1024))
     runtime = json.loads(read_regular(resources / "NativeRuntime.json", 1024 * 1024))
@@ -349,13 +349,13 @@ def build_delivery(args: argparse.Namespace) -> dict[str, object]:
     delivery.mkdir(parents=True, exist_ok=False)
 
     version_root = BASE + "/versions/" + new_release
-    helper_bin = version_root + "/Xiliu.app/Contents/Library/LaunchServices/NativeTUNHelper"
+    helper_bin = version_root + "/Tideway.app/Contents/Library/LaunchServices/NativeTUNHelper"
     prev_manifest_path = canonical_path(args.previous_manifest) if args.previous_manifest else None
 
     work = delivery / "installer-work"
     version = work / "payload"
     version.mkdir(parents=True)
-    copy_inventory(app, version / "Xiliu.app", files, directories)
+    copy_inventory(app, version / "Tideway.app", files, directories)
     management = version / "Management"
     management.mkdir(mode=0o755)
     for operation in ["disable", "enable", "update", "rollback"]:
@@ -369,7 +369,7 @@ def build_delivery(args: argparse.Namespace) -> dict[str, object]:
             "--install-location",
             "/",
             "--identifier",
-            f"local.xiliu.native.service.{operation}.{new_release}",
+            f"local.tideway.native.service.{operation}.{new_release}",
             "--version",
             "1",
             str(management / (operation + ".pkg")),
@@ -397,9 +397,9 @@ def build_delivery(args: argparse.Namespace) -> dict[str, object]:
     comp_map = {}
     for name, pin_item in identities.items():
         if name in RELATIVE:
-            comp_path = "Xiliu.app/" + RELATIVE[name]
+            comp_path = "Tideway.app/" + RELATIVE[name]
         elif name == "worker":
-            comp_path = "Xiliu.app/Contents/Helpers/NativeCoreWorker"
+            comp_path = "Tideway.app/Contents/Helpers/NativeCoreWorker"
         else:
             continue
         comp_map[name] = {"path": comp_path, **{key: pin_item[key] for key in ["identifier", "sha256", "cdhash"]}}
@@ -440,7 +440,7 @@ def build_delivery(args: argparse.Namespace) -> dict[str, object]:
         component["BundleIsVersionChecked"] = True
     components_path.write_bytes(plistlib.dumps(components))
 
-    installer = delivery / "Xiliu-local-update.pkg"
+    installer = delivery / "Tideway-local-update.pkg"
     run(
         "/usr/bin/pkgbuild",
         "--root",
@@ -458,7 +458,7 @@ def build_delivery(args: argparse.Namespace) -> dict[str, object]:
         "--compression",
         "latest",
         "--identifier",
-        f"local.xiliu.native.local-update.{new_release}",
+        f"local.tideway.native.local-update.{new_release}",
         "--version",
         "1",
         str(installer),

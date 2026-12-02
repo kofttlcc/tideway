@@ -270,7 +270,7 @@ package final class NativeTUNLink: @unchecked Sendable {
         guard needsAcquire else { return }
         let token = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiatedAllowingIdleSystemSleep, .suddenTerminationDisabled, .automaticTerminationDisabled],
-            reason: "Active Xiliu TUN lease"
+            reason: "Active Tideway TUN lease"
         )
         let duplicate = stateLock.withLock { () -> NSObjectProtocol? in
             if invalidated || leaseActivity != nil {
@@ -313,7 +313,7 @@ package final class NativeTUNLink: @unchecked Sendable {
         let zeroHash = String(repeating: "0", count: 64)
         let zeroCD = String(repeating: "0", count: 40)
         let dummyJSON = Data("""
-        {"format":1,"coreSHA256":"\(zeroHash)","coreCDHash":"\(zeroCD)","agentSHA256":"\(zeroHash)","agentCDHash":"\(zeroCD)","agentIdentifier":"local.xiliu.test.agent","helperSHA256":"\(zeroHash)","helperCDHash":"\(zeroCD)"}
+        {"format":1,"coreSHA256":"\(zeroHash)","coreCDHash":"\(zeroCD)","agentSHA256":"\(zeroHash)","agentCDHash":"\(zeroCD)","agentIdentifier":"local.tideway.test.agent","helperSHA256":"\(zeroHash)","helperCDHash":"\(zeroCD)"}
         """.utf8)
         self.info = try! JSONDecoder().decode(NativeTUNPackage.self, from: dummyJSON)
         self.authorization = NativeTUNAuthorization(local: nil, team: nil)

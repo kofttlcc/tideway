@@ -84,7 +84,7 @@ def pack_native_resources(root, resources):
     actual = {str(path.relative_to(catalog_root)) for path in catalog_root.rglob('*') if path.is_file()}
     if actual != {record['path'] for record in records}:
         raise ValueError('bundle resource set differs from reader allowlist')
-    manifest = {'version':'xiliu-native-app-resources-1','contractSHA256':CONTRACT_SHA,
+    manifest = {'version':'tideway-native-app-resources-1','contractSHA256':CONTRACT_SHA,
                 'runtimeModuleCount':8,'catalogFileCount':20,'files':records,
                 'pythonRequirement':'Python >=3.9 at /usr/bin/python3; not bundled; checked before opening a document',
                 'runtimeRegistered':False,'networkSettingsChanged':False}

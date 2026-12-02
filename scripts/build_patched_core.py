@@ -2,7 +2,7 @@
 """Reproducibly build offline sing-box v1.14.2 and NativeCoreWorker binaries.
 
 Outputs binaries, license/notice files, and a relative-path build-receipt.json
-into Vendor/xiliu-core-1.14.2/ (or --output-dir) using the workspace offline Go
+into Vendor/tideway-core-1.14.2/ (or --output-dir) using the workspace offline Go
 toolchain and Vendor/go-modules/. Optionally updates Vendor/product-core.json.
 """
 
@@ -30,8 +30,8 @@ TAGS = (
     "with_clash_api,with_tailscale,with_naive_outbound,"
     "badlinkname,tfogo_checklinkname0"
 )
-DISTRIBUTION = f"sing-box-{VERSION}+xiliu.local.1"
-BUILD_REVISION = f"xiliu-{VERSION}"
+DISTRIBUTION = f"sing-box-{VERSION}+tideway.local.1"
+BUILD_REVISION = f"tideway-{VERSION}"
 
 
 def sha256_file(path: Path) -> str:
@@ -59,7 +59,7 @@ def go_environment() -> tuple[Path, dict[str, str]]:
     if not go_bin.is_file():
         raise FileNotFoundError(f"offline Go toolchain missing at {go_bin}")
     build_dir = ROOT / ".build"
-    local_scratch = Path("/tmp/xiliu-shared-scratch")
+    local_scratch = Path("/tmp/tideway-shared-scratch")
     go_cache = Path(os.environ.get("GOCACHE") or str(local_scratch / "go-build-cache"))
     go_tmp = Path(os.environ.get("GOTMPDIR") or str(local_scratch / "go-tmp"))
     go_cache.mkdir(parents=True, exist_ok=True)
@@ -85,7 +85,7 @@ def go_environment() -> tuple[Path, dict[str, str]]:
 def write_notice(target: Path, version: str, team: str) -> None:
     team_note = f"Expected signing team marker: {team}" if team else "Signing team: none (ad-hoc / user-configured at packaging)"
     text = (
-        f"Xiliu Local Core Distribution ({DISTRIBUTION})\n"
+        f"Tideway Local Core Distribution ({DISTRIBUTION})\n"
         f"Base version: sing-box {version} (commit {COMMIT})\n"
         f"Components included:\n"
         f"- Unified NativeCoreWorker (`NativeCoreWorker/`, embedding sing-box {version} runtime and `--mode cli` tools)\n"
@@ -130,8 +130,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--output-dir",
-        default=f"Vendor/xiliu-core-{VERSION}",
-        help="Destination directory relative to workspace root (default: Vendor/xiliu-core-1.14.2)",
+        default=f"Vendor/tideway-core-{VERSION}",
+        help="Destination directory relative to workspace root (default: Vendor/tideway-core-1.14.2)",
     )
     parser.add_argument("--version", default=VERSION, help="Core version string (default: 1.14.2)")
     parser.add_argument(
@@ -198,13 +198,13 @@ def main() -> None:
 
     worker_ldflags_parts = [
         f"-X github.com/sagernet/sing-box/constant.Version={args.version}",
-        f"-X local.xiliu/nativeworker/internal/platform.CoreCommit={COMMIT}",
-        f"-X local.xiliu/nativeworker/internal/platform.BuildRevision={BUILD_REVISION}",
-        "-X local.xiliu/nativeworker/internal/platform.SourceKind=local-vendor",
+        f"-X local.tideway/nativeworker/internal/platform.CoreCommit={COMMIT}",
+        f"-X local.tideway/nativeworker/internal/platform.BuildRevision={BUILD_REVISION}",
+        "-X local.tideway/nativeworker/internal/platform.SourceKind=local-vendor",
         "-X runtime.godebugDefault=multipathtcp=0,tlssha1=1",
     ]
     if args.team:
-        worker_ldflags_parts.append(f"-X local.xiliu/nativeworker/internal/parent.ExpectedTeam={args.team}")
+        worker_ldflags_parts.append(f"-X local.tideway/nativeworker/internal/parent.ExpectedTeam={args.team}")
     worker_ldflags_parts.extend(["-checklinkname=0", "-s", "-w", "-buildid="])
     worker_ldflags = " ".join(worker_ldflags_parts)
 

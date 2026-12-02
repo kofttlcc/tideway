@@ -3,7 +3,7 @@
 // TeamIdentifier, and Designated Requirement checks are derived from the
 // sealed installation directory rather than hardcoded release/SHA vectors.
 
-static NSString *const XiliuProtectedVersionsRoot = @"/Library/Application Support/XiliuLocal/versions/";
+static NSString *const TidewayProtectedVersionsRoot = @"/Library/Application Support/TidewayLocal/versions/";
 
 static NSString *trustDataHash(NSData *data) {
  if(!data)return nil;
@@ -106,10 +106,10 @@ static BOOL trustDevelopmentComponentCached(
  if(code)CFRelease(code);if(requirement)CFRelease(requirement);return ok;
 }
 static BOOL isProtectedAppContents(NSString *contents) {
- if(![contents hasPrefix:XiliuProtectedVersionsRoot] || ![contents hasSuffix:@"/Xiliu.app/Contents"])return NO;
- NSString *rest=[contents substringFromIndex:XiliuProtectedVersionsRoot.length];
+ if(![contents hasPrefix:TidewayProtectedVersionsRoot] || ![contents hasSuffix:@"/Tideway.app/Contents"])return NO;
+ NSString *rest=[contents substringFromIndex:TidewayProtectedVersionsRoot.length];
  NSArray *parts=[rest pathComponents];
- return parts.count==3 && trustRelative(parts[0]) && [parts[1] isEqualToString:@"Xiliu.app"] && [parts[2] isEqualToString:@"Contents"];
+ return parts.count==3 && trustRelative(parts[0]) && [parts[1] isEqualToString:@"Tideway.app"] && [parts[2] isEqualToString:@"Contents"];
 }
 static NSDictionary *trustInstallationCached(
     NSString *contents,
@@ -123,20 +123,20 @@ static NSDictionary *trustInstallationCached(
  if(!trustKeys(manifest,@[@"format",@"release",@"service",@"files",@"directories",@"components",@"daemonSHA256"]) ||
     !trustInteger(manifest[@"format"],2) || (![manifest[@"format"] isEqual:@1] && ![manifest[@"format"] isEqual:@2]) ||
     ![manifest[@"release"] isKindOfClass:NSString.class] || ![manifest[@"release"] isEqualToString:version.lastPathComponent] ||
-    !same(manifest[@"service"],@"local.xiliu.native.tunhelper") || !trustHex(manifest[@"daemonSHA256"],64))return nil;
+    !same(manifest[@"service"],@"local.tideway.native.tunhelper") || !trustHex(manifest[@"daemonSHA256"],64))return nil;
  NSDictionary *files=manifest[@"files"],*directories=manifest[@"directories"],*components=manifest[@"components"];
  if(![files isKindOfClass:NSDictionary.class] || files.count==0 || files.count>=4000 || ![directories isKindOfClass:NSDictionary.class] || directories.count>=4000 || ![components isKindOfClass:NSDictionary.class])return nil;
  NSDictionary *runtime=trustProtectedJSON([contents stringByAppendingPathComponent:@"Resources/NativeRuntime.json"],262144);
  NSString *agent=runtime[@"serviceName"];
- if(![agent isKindOfClass:NSString.class] || ![agent hasPrefix:@"local.xiliu.native.runtime."])return nil;
+ if(![agent isKindOfClass:NSString.class] || ![agent hasPrefix:@"local.tideway.native.runtime."])return nil;
  NSMutableDictionary *layouts=[@{
-  @"app":@[@"Xiliu.app/Contents/MacOS/XiliuApp",@"local.xiliu.app.native.development"],
-  @"coreworker":@[[@"Xiliu.app/Contents/" stringByAppendingString:workerRelative],@"local.xiliu.native.coreworker"],
-  @"agent":@[@"Xiliu.app/Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent",agent],
-  @"helper":@[@"Xiliu.app/Contents/Library/LaunchServices/NativeTUNHelper",@"local.xiliu.native.tunhelper"]
+  @"app":@[@"Tideway.app/Contents/MacOS/TidewayApp",@"local.tideway.app.native.development"],
+  @"coreworker":@[[@"Tideway.app/Contents/" stringByAppendingString:workerRelative],@"local.tideway.native.coreworker"],
+  @"agent":@[@"Tideway.app/Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent",agent],
+  @"helper":@[@"Tideway.app/Contents/Library/LaunchServices/NativeTUNHelper",@"local.tideway.native.tunhelper"]
  } mutableCopy];
  if([components objectForKey:@"core"]) {
-  layouts[@"core"]=@[@"Xiliu.app/Contents/Resources/native-sing-box",@"local.xiliu.native.core"];
+  layouts[@"core"]=@[@"Tideway.app/Contents/Resources/native-sing-box",@"local.tideway.native.core"];
  }
  if(![[NSSet setWithArray:components.allKeys] isEqualToSet:[NSSet setWithArray:layouts.allKeys]])return nil;
  NSMutableSet<NSString *> *verifiedComponentPaths=[NSMutableSet setWithCapacity:layouts.count];
@@ -160,13 +160,13 @@ static NSDictionary *trustInstallationCached(
    NSString *path=[version stringByAppendingPathComponent:relative];struct stat st={0};
    if(!protectedPath(path) || lstat(path.fileSystemRepresentation,&st) || !S_ISDIR(st.st_mode) || (st.st_mode&0777)!=[directories[relative] unsignedIntValue])return nil;
   }
-  NSDictionary *daemonRecord=files[@"Service/local.xiliu.native.tunhelper.plist"];
+  NSDictionary *daemonRecord=files[@"Service/local.tideway.native.tunhelper.plist"];
   if(!same(daemonRecord[@"sha256"],manifest[@"daemonSHA256"]) ||
-     !protectedPath(@"/Library/LaunchDaemons/local.xiliu.native.tunhelper.plist") ||
-     !same(hashFile(@"/Library/LaunchDaemons/local.xiliu.native.tunhelper.plist"),manifest[@"daemonSHA256"]))return nil;
-  NSDirectoryEnumerator *inventory=[[NSFileManager defaultManager] enumeratorAtPath:[version stringByAppendingPathComponent:@"Xiliu.app"]];
+     !protectedPath(@"/Library/LaunchDaemons/local.tideway.native.tunhelper.plist") ||
+     !same(hashFile(@"/Library/LaunchDaemons/local.tideway.native.tunhelper.plist"),manifest[@"daemonSHA256"]))return nil;
+  NSDirectoryEnumerator *inventory=[[NSFileManager defaultManager] enumeratorAtPath:[version stringByAppendingPathComponent:@"Tideway.app"]];
   if(!inventory)return nil;
-  for(NSString *relative in inventory){NSString *path=[@"Xiliu.app/" stringByAppendingString:relative];if(!files[path] && !directories[path])return nil;}
+  for(NSString *relative in inventory){NSString *path=[@"Tideway.app/" stringByAppendingString:relative];if(!files[path] && !directories[path])return nil;}
  }
  if(trustAuxiliaryCleanup())return nil;
  return manifest;
@@ -174,13 +174,13 @@ static NSDictionary *trustInstallationCached(
 static BOOL installationRoleFromManifest(NSDictionary *manifest,NSString *workerRelative,NSString *relative,NSDictionary *pin) {
  if(!manifest)return NO;
  NSString *role=nil;
- if(same(relative,@"MacOS/XiliuApp"))role=@"app";
+ if(same(relative,@"MacOS/TidewayApp"))role=@"app";
  else if(same(relative,workerRelative))role=@"coreworker";
  else if(same(relative,@"XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent"))role=@"agent";
  else if(same(relative,@"Library/LaunchServices/NativeTUNHelper"))role=@"helper";
  else if(same(relative,@"Resources/native-sing-box"))role=@"core";
  if(!role)return NO;
  NSDictionary *component=manifest[@"components"][role];
- NSString *path=[@"Xiliu.app/Contents/" stringByAppendingString:relative];
+ NSString *path=[@"Tideway.app/Contents/" stringByAppendingString:relative];
  return component && same(component[@"path"],path) && same(component[@"identifier"],pin[@"identifier"]) && same(component[@"sha256"],pin[@"sha256"]) && same(component[@"cdhash"],pin[@"cdhash"]);
 }

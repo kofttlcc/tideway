@@ -18,7 +18,7 @@ for name,value in [('policyBytes',profile['policyBytes']),('sourceUnknownCount',
                    ('runtimeModuleCount',profile['runtimeModuleCount']),('catalogFileCount',profile['catalogFileCount'])]:lines.append('    package static let '+name+' = '+str(value))
 lines+=['    package static let legacyContractSHA = "63f5d0a2143a038005a4475e0eba337cad274d6d72eada6b622f7c3bf183a981"',
  '    package static func acceptsContract(_ sha: String) -> Bool { sha == contractSHA || sha == legacyContractSHA }','}','']
-out=ROOT/'Sources/XiliuNativeDocument/NativeVersionMetadataPins.swift'
+out=ROOT/'Sources/TidewayNativeDocument/NativeVersionMetadataPins.swift'
 raw='\n'.join(lines)
 if out.exists() and out.read_text()!=raw:
     prior=ROOT.parent/'generated-prior'/sha(out)/out.name

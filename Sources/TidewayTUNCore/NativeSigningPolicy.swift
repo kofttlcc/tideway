@@ -46,11 +46,11 @@ package enum NativeSigningPolicy {
         }
         let expectedID: String
         switch binary.lastPathComponent {
-        case "XiliuApp": expectedID = NativeTUNPackage.appID
-        case "NativeRuntimeAgent": expectedID = "local.xiliu.native.runtime.development"
+        case "TidewayApp": expectedID = NativeTUNPackage.appID
+        case "NativeRuntimeAgent": expectedID = "local.tideway.native.runtime.development"
         case "NativeTUNHelper": expectedID = NativeTUNPackage.service
-        case "NativeCoreWorker": expectedID = "local.xiliu.native.coreworker"
-        case "ScriptWorker": expectedID = "local.xiliu.scriptworker"
+        case "NativeCoreWorker": expectedID = "local.tideway.native.coreworker"
+        case "ScriptWorker": expectedID = "local.tideway.scriptworker"
         default: throw NativeRuntimeFailure("signingIdentifier", "開發元件沒有已核定 identifier")
         }
         guard actualTeam == NativeDevelopmentTeam.expected,
@@ -91,15 +91,15 @@ package enum NativeSigningPolicy {
         guard value.format == 1,
               let worker = value.components["coreworker"],
               worker.path == "Contents/Helpers/NativeCoreWorker",
-              worker.identifier == "local.xiliu.native.coreworker" else {
+              worker.identifier == "local.tideway.native.coreworker" else {
             throw NativeRuntimeFailure("signingPinsInvalid", "開發信任清單格式／核心 worker 路徑不符")
         }
-        _ = try NativeCodePin.inspect(contents.appendingPathComponent("MacOS/XiliuApp"))
+        _ = try NativeCodePin.inspect(contents.appendingPathComponent("MacOS/TidewayApp"))
         var layouts: [String: (String, String)] = [
-            "coreworker": ("Contents/Helpers/NativeCoreWorker", "local.xiliu.native.coreworker"),
-            "agent": ("Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent", "local.xiliu.native.runtime.development"),
+            "coreworker": ("Contents/Helpers/NativeCoreWorker", "local.tideway.native.coreworker"),
+            "agent": ("Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent", "local.tideway.native.runtime.development"),
             "helper": ("Contents/Library/LaunchServices/NativeTUNHelper", NativeTUNPackage.service),
-            "worker": ("Contents/Resources/ScriptWorker.app/Contents/MacOS/ScriptWorker", "local.xiliu.scriptworker")
+            "worker": ("Contents/Resources/ScriptWorker.app/Contents/MacOS/ScriptWorker", "local.tideway.scriptworker")
         ]
         if let registry = try? NativeWire.decode(NativeCompatibleRegistry.self, Data(contentsOf: contents.appendingPathComponent("Resources/NativeCompositions.json"))) {
             let mapped = try NativeCompositionSigningLayout.map(registry)

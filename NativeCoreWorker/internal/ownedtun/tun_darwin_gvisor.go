@@ -17,7 +17,7 @@ import (
 	tun "github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing-tun/gtcpip/header"
 	"golang.org/x/sys/unix"
-	"local.xiliu/nativeworker/internal/ownedtun/rawfile"
+	"local.tideway/nativeworker/internal/ownedtun/rawfile"
 )
 
 var _ tun.GVisorTun = (*NativeTun)(nil)

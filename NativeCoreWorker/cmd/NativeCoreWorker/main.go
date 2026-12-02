@@ -17,9 +17,9 @@ import (
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/route/rule"
 	singjson "github.com/sagernet/sing/common/json"
-	"local.xiliu/nativeworker/internal/platform"
-	"local.xiliu/nativeworker/internal/session"
-	"local.xiliu/nativeworker/internal/wire"
+	"local.tideway/nativeworker/internal/platform"
+	"local.tideway/nativeworker/internal/session"
+	"local.tideway/nativeworker/internal/wire"
 )
 
 func configureWorkerMemoryPolicy() {

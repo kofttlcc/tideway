@@ -22,7 +22,7 @@ def main():
         if cached:
             data = path.read_bytes()
         else:
-            request = urllib.request.Request(url, headers={'User-Agent':'Xiliu-S0-A2-source'})
+            request = urllib.request.Request(url, headers={'User-Agent':'Tideway-S0-A2-source'})
             with urllib.request.urlopen(request, timeout=20) as response:
                 assert response.url == url
                 data = response.read(512 * 1024 + 1)

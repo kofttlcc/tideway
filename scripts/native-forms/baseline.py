@@ -30,7 +30,7 @@ def main():
         rows[row['path']] = row
     for path in [ui / 'artifact-manifest.json', ui / 'final-readback.json']:
         rows[str(path.relative_to(ROOT))] = record(path)
-    for group in ['scripts/native-ui', 'Tests/XiliuNativeUIChecks']:
+    for group in ['scripts/native-ui', 'Tests/TidewayNativeUIChecks']:
         for path in (ROOT / group).rglob('*'):
             if path.is_file() and not path.is_symlink():
                 rows[str(path.relative_to(ROOT))] = record(path)
@@ -45,7 +45,7 @@ def main():
         if record(ROOT / row['path']) != {key: row[key] for key in ['path', 'bytes', 'sha256']}:
             raise RuntimeError('protected input drift: ' + row['path'])
     mutable = [ROOT / 'Package.swift', ROOT / 'docs/implementation/decisions.md']
-    for group in ['Sources/XiliuNativeUI', 'Sources/XiliuNativeEditorPreview']:
+    for group in ['Sources/TidewayNativeUI', 'Sources/TidewayNativeEditorPreview']:
         mutable += sorted((ROOT / group).glob('*.swift'))
     backup = OUT / 'backups/before'
     for path in mutable:
@@ -64,7 +64,7 @@ def main():
              'protected': list(rows.values()), 'mutableBefore': [record(path) for path in mutable],
              't0OwnedObserved': t0, 'ui1AuthorizedLineage': json.loads((ui / 't0-authorized-updates.json').read_bytes()),
              'nonGit': not (ROOT / '.git').exists(), 'childBudget': 0,
-             'writeScopes': ['Sources/XiliuNativeUI', 'Sources/XiliuNativeEditorPreview', 'Tests/XiliuNativeFormsChecks',
+             'writeScopes': ['Sources/TidewayNativeUI', 'Sources/TidewayNativeEditorPreview', 'Tests/TidewayNativeFormsChecks',
                              'scripts/native-forms', 'docs/evidence/v3-s2-forms-1', '.build/v3-s2-forms-1',
                              'Package.swift: necessary internal target/dependencies', 'docs/implementation/decisions.md: append only'],
              'validationDependency': 'pending T0 acceptance and fixed manifest/API handoff; do not integrate yet'}

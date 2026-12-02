@@ -1,5 +1,5 @@
-#ifndef XILIU_B1B_NATIVE_DARWIN_H
-#define XILIU_B1B_NATIVE_DARWIN_H
+#ifndef TIDEWAY_B1B_NATIVE_DARWIN_H
+#define TIDEWAY_B1B_NATIVE_DARWIN_H
 #include <stdint.h>
 #include <sys/types.h>
 typedef struct {

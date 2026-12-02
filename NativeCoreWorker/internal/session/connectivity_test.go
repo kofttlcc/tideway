@@ -28,7 +28,7 @@ import (
 	"github.com/sagernet/sing-box/common/urltest"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing/service"
-	"local.xiliu/nativeworker/internal/platform"
+	"local.tideway/nativeworker/internal/platform"
 )
 
 func connectivityTestConfig(directTags []string, extraOutbounds []map[string]any, certPEM string) []byte {

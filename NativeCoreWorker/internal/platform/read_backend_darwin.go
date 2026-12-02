@@ -10,7 +10,7 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	boxroute "github.com/sagernet/sing-box/route"
 	"github.com/sagernet/sing/common/control"
-	"local.xiliu/nativeworker/internal/parent"
+	"local.tideway/nativeworker/internal/parent"
 )
 
 // Only the private host constructor installs this backend. Wire values cannot

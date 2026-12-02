@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare a turnkey Xcode 27.2 human-signing workspace for XiliuApp.app.
+"""Prepare a turnkey Xcode 27.2 human-signing workspace for TidewayApp.app.
 
 Never accesses the Keychain, never uses private keys, and never executes signing.
 Generates a clean isolated bundle copy, Team.xcconfig / Human.xcconfig,
@@ -30,7 +30,7 @@ STEPS: list[tuple[str, str]] = [
     ("3-Sign-NativeTUNHelper", "tunhelper"),
     ("4-Sign-NativeRuntimeAgent", "runtimeagent"),
     ("5-Refresh-Manifest-Pins", "refresh-pins"),
-    ("6-Sign-Outer-XiliuApp", "outer-app"),
+    ("6-Sign-Outer-TidewayApp", "outer-app"),
 ]
 
 
@@ -51,10 +51,10 @@ CDHASH_RE = re.compile(r"^[0-9a-f]{40}$")
 FLAGS_RE = re.compile(r"flags=(0x[0-9a-f]+\\([^)]*\\))")
 
 INNER_SPECS = (
-    ("worker", "Contents/Resources/ScriptWorker.app", "Contents/Resources/ScriptWorker.app/Contents/MacOS/ScriptWorker", "local.xiliu.scriptworker"),
-    ("coreworker", "Contents/Helpers/NativeCoreWorker", "Contents/Helpers/NativeCoreWorker", "local.xiliu.native.coreworker"),
-    ("helper", "Contents/Library/LaunchServices/NativeTUNHelper", "Contents/Library/LaunchServices/NativeTUNHelper", "local.xiliu.native.tunhelper"),
-    ("agent", "Contents/XPCServices/NativeRuntimeAgent.xpc", "Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent", "local.xiliu.native.runtime.development"),
+    ("worker", "Contents/Resources/ScriptWorker.app", "Contents/Resources/ScriptWorker.app/Contents/MacOS/ScriptWorker", "local.tideway.scriptworker"),
+    ("coreworker", "Contents/Helpers/NativeCoreWorker", "Contents/Helpers/NativeCoreWorker", "local.tideway.native.coreworker"),
+    ("helper", "Contents/Library/LaunchServices/NativeTUNHelper", "Contents/Library/LaunchServices/NativeTUNHelper", "local.tideway.native.tunhelper"),
+    ("agent", "Contents/XPCServices/NativeRuntimeAgent.xpc", "Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent", "local.tideway.native.runtime.development"),
 )
 
 
@@ -212,16 +212,16 @@ STEP="$1"
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 PROJECT_DIR="${PROJECT_DIR:-$SCRIPT_DIR}"
-APP="$PROJECT_DIR/Candidate/XiliuApp.app"
+APP="$PROJECT_DIR/Candidate/TidewayApp.app"
 
 if [ ! -d "$APP" ]; then
     echo "Missing candidate bundle: $APP" >&2
     exit 66
 fi
 
-IDENTITY="${XILIU_SIGN_IDENTITY:-}"
+IDENTITY="${TIDEWAY_SIGN_IDENTITY:-}"
 if [ -z "$IDENTITY" ] && [ -f "$PROJECT_DIR/Team.xcconfig" ]; then
-    IDENTITY=$(/usr/bin/awk -F= '/^[[:space:]]*XILIU_SIGN_IDENTITY[[:space:]]*=/{sub(/^[^=]*=/,""); gsub(/^[[:space:]]+|[[:space:]]+$/,""); print; exit}' "$PROJECT_DIR/Team.xcconfig")
+    IDENTITY=$(/usr/bin/awk -F= '/^[[:space:]]*TIDEWAY_SIGN_IDENTITY[[:space:]]*=/{sub(/^[^=]*=/,""); gsub(/^[[:space:]]+|[[:space:]]+$/,""); print; exit}' "$PROJECT_DIR/Team.xcconfig")
 fi
 if [ -z "$IDENTITY" ]; then
     IDENTITY="Apple Development"
@@ -239,22 +239,22 @@ sign_target() {
 
 case "$STEP" in
     scriptworker)
-        sign_target "local.xiliu.scriptworker" "$PROJECT_DIR/ScriptWorker.entitlements" "$APP/Contents/Resources/ScriptWorker.app"
+        sign_target "local.tideway.scriptworker" "$PROJECT_DIR/ScriptWorker.entitlements" "$APP/Contents/Resources/ScriptWorker.app"
         ;;
     coreworker)
-        sign_target "local.xiliu.native.coreworker" "$PROJECT_DIR/Minimal.entitlements" "$APP/Contents/Helpers/NativeCoreWorker"
+        sign_target "local.tideway.native.coreworker" "$PROJECT_DIR/Minimal.entitlements" "$APP/Contents/Helpers/NativeCoreWorker"
         ;;
     tunhelper)
-        sign_target "local.xiliu.native.tunhelper" "$PROJECT_DIR/Minimal.entitlements" "$APP/Contents/Library/LaunchServices/NativeTUNHelper"
+        sign_target "local.tideway.native.tunhelper" "$PROJECT_DIR/Minimal.entitlements" "$APP/Contents/Library/LaunchServices/NativeTUNHelper"
         ;;
     runtimeagent)
-        sign_target "local.xiliu.native.runtime.development" "$PROJECT_DIR/Minimal.entitlements" "$APP/Contents/XPCServices/NativeRuntimeAgent.xpc"
+        sign_target "local.tideway.native.runtime.development" "$PROJECT_DIR/Minimal.entitlements" "$APP/Contents/XPCServices/NativeRuntimeAgent.xpc"
         ;;
     refresh-pins)
         /usr/bin/python3 "$PROJECT_DIR/refresh_candidate_pins.py" --app "$APP"
         ;;
     outer-app)
-        /usr/bin/codesign --force --sign "$IDENTITY" --identifier "local.xiliu.app.native.development" --options runtime,expires --timestamp=none --entitlements "$PROJECT_DIR/Minimal.entitlements" "$APP"
+        /usr/bin/codesign --force --sign "$IDENTITY" --identifier "local.tideway.app.native.development" --options runtime,expires --timestamp=none --entitlements "$PROJECT_DIR/Minimal.entitlements" "$APP"
         /usr/bin/codesign --verify --deep --strict --verbose=2 "$APP"
         ;;
     *)
@@ -276,7 +276,7 @@ def pbx(value: object) -> str:
 
 
 def uid(name: str) -> str:
-    return hashlib.sha256(("xiliu-xcode-signing:" + name).encode("utf-8")).hexdigest()[:24].upper()
+    return hashlib.sha256(("tideway-xcode-signing:" + name).encode("utf-8")).hexdigest()[:24].upper()
 
 
 def prepare_bundle(app_source: Path | str, destination: Path | str, overwrite: bool = False) -> Path:
@@ -299,7 +299,7 @@ def prepare_bundle(app_source: Path | str, destination: Path | str, overwrite: b
             raise ValueError(f"Refusing symlink in candidate parent directory: {candidate_parent}")
         if candidate_parent.exists() and not candidate_parent.is_dir():
             raise ValueError(f"Expected directory at {candidate_parent}")
-        old_candidate = candidate_parent / "XiliuApp.app"
+        old_candidate = candidate_parent / "TidewayApp.app"
         if old_candidate.is_symlink():
             raise ValueError(f"Refusing symlink at candidate bundle: {old_candidate}")
         if old_candidate.exists():
@@ -315,7 +315,7 @@ def prepare_bundle(app_source: Path | str, destination: Path | str, overwrite: b
             "HumanSigning.xcodeproj/project.pbxproj",
             "HumanSigning.xcodeproj/xcshareddata",
             "HumanSigning.xcodeproj/xcshareddata/xcschemes",
-            "HumanSigning.xcodeproj/xcshareddata/xcschemes/Sign-XiliuApp.xcscheme",
+            "HumanSigning.xcodeproj/xcshareddata/xcschemes/Sign-TidewayApp.xcscheme",
         ):
             target = dest / rel
             if target.is_symlink():
@@ -324,19 +324,19 @@ def prepare_bundle(app_source: Path | str, destination: Path | str, overwrite: b
         dest = require_output(dest)
     dest.mkdir(parents=True, exist_ok=True)
 
-    candidate_app = dest / "Candidate/XiliuApp.app"
+    candidate_app = dest / "Candidate/TidewayApp.app"
     candidate_app.parent.mkdir(parents=True, exist_ok=True)
     clone_tree(source, candidate_app, symlinks=False)
 
     info_plist_path = candidate_app / "Contents/Info.plist"
     info = plistlib.loads(info_plist_path.read_bytes())
-    info["XiliuComposition"] = "native"
-    info.setdefault("XiliuTUNInstallationMode", "local")
+    info["TidewayComposition"] = "native"
+    info.setdefault("TidewayTUNInstallationMode", "local")
     info.setdefault("NSPrincipalClass", "NSApplication")
     info.setdefault("CFBundleDisplayName", "汐流")
     info.setdefault("CFBundleIconFile", "AppIcon")
     info.setdefault("CFBundleIconName", "AppIcon")
-    info.setdefault("XiliuCoreDistribution", "sing-box-1.14.2+xiliu.local.1")
+    info.setdefault("TidewayCoreDistribution", "sing-box-1.14.2+tideway.local.1")
     info_plist_path.write_bytes(plistlib.dumps(info))
 
     app_icon_dst = candidate_app / "Contents/Resources/AppIcon.icns"
@@ -352,7 +352,7 @@ def prepare_bundle(app_source: Path | str, destination: Path | str, overwrite: b
     (dest / "Team.xcconfig").write_text(
         "// 若本機 Xcode -> Settings -> Accounts 僅有一張個人免費 Apple Development 憑證，保持預設即可直接按 Cmd+B。\n"
         "// 若有多張憑證，可填入完整名稱，例如：Apple Development: your@email.com (TEAMID1234)\n"
-        "XILIU_SIGN_IDENTITY = Apple Development\n",
+        "TIDEWAY_SIGN_IDENTITY = Apple Development\n",
         encoding="utf-8",
     )
     (dest / "Human.xcconfig").write_text(
@@ -551,7 +551,7 @@ def prepare_bundle(app_source: Path | str, destination: Path | str, overwrite: b
     ET.SubElement(scheme, "AnalyzeAction", {"buildConfiguration": "HumanDevelopment"})
     ET.SubElement(scheme, "ArchiveAction", {"buildConfiguration": "HumanDevelopment", "revealArchiveInOrganizer": "YES"})
     ET.indent(scheme, space="   ")
-    ET.ElementTree(scheme).write(shared / "Sign-XiliuApp.xcscheme", encoding="utf-8", xml_declaration=True)
+    ET.ElementTree(scheme).write(shared / "Sign-TidewayApp.xcscheme", encoding="utf-8", xml_declaration=True)
 
     return dest
 
@@ -559,13 +559,13 @@ def prepare_bundle(app_source: Path | str, destination: Path | str, overwrite: b
 def main() -> None:
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--app", type=str, default=str(root / ".build/release-candidate/XiliuApp.app"))
+    parser.add_argument("--app", type=str, default=str(root / ".build/release-candidate/TidewayApp.app"))
     parser.add_argument("--destination", type=str, default=str(root / ".build/xcode-human-signing"))
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
     app = safe_path(args.app)
     out = prepare_bundle(app, args.destination, overwrite=args.overwrite)
-    print(json.dumps({"destination": str(out), "project": str(out / "HumanSigning.xcodeproj"), "scheme": "Sign-XiliuApp", "candidate": str(out / "Candidate/XiliuApp.app"), "privateKeyOperations": False}, ensure_ascii=False))
+    print(json.dumps({"destination": str(out), "project": str(out / "HumanSigning.xcodeproj"), "scheme": "Sign-TidewayApp", "candidate": str(out / "Candidate/TidewayApp.app"), "privateKeyOperations": False}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

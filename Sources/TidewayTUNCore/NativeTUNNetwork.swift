@@ -120,7 +120,7 @@ package struct NativeTUNScope: Codable, Equatable, Sendable {
             ?? [:]
         guard let service = state["PrimaryService"] as? String,
               let interface = state["PrimaryInterface"] as? String,
-              let preferences = SCPreferencesCreate(nil, "Xiliu TUN scope" as CFString, nil),
+              let preferences = SCPreferencesCreate(nil, "Tideway TUN scope" as CFString, nil),
               let location = SCPreferencesGetValue(preferences, "CurrentSet" as CFString) as? String else {
             throw NativeRuntimeFailure("networkScopeUnavailable", "目前 network service／location 尚無可綁定狀態")
         }
@@ -339,7 +339,7 @@ package enum NativeTUNReconcile {
 }
 
 package final class NativeTUNNetwork: @unchecked Sendable {
-    package static let pfAnchorName = "xiliu.tun"
+    package static let pfAnchorName = "com.apple/tideway.tun"
 
     private let root: URL
     private let store: SCDynamicStore
@@ -380,7 +380,7 @@ package final class NativeTUNNetwork: @unchecked Sendable {
     }
 
     package init(root: URL) throws {
-        guard let s = SCDynamicStoreCreate(nil, "Xiliu native TUN" as CFString, nil, nil) else {
+        guard let s = SCDynamicStoreCreate(nil, "Tideway native TUN" as CFString, nil, nil) else {
             throw NativeRuntimeFailure("DNSUnavailable", "SystemConfiguration 未就緒")
         }
         self.root = root
@@ -506,7 +506,7 @@ package final class NativeTUNNetwork: @unchecked Sendable {
     }
 
     package func snapshotSystemProxies() throws -> [TUNProxyServiceSnapshot] {
-        guard let prefs = SCPreferencesCreate(nil, "Xiliu TUN Proxy Snapshot" as CFString, nil),
+        guard let prefs = SCPreferencesCreate(nil, "Tideway TUN Proxy Snapshot" as CFString, nil),
               let currentSet = SCNetworkSetCopyCurrent(prefs),
               let services = SCNetworkSetCopyServices(currentSet) as? [SCNetworkService],
               let allServices = SCPreferencesGetValue(prefs, kSCPrefNetworkServices) as? [String: Any] else {
@@ -576,7 +576,7 @@ package final class NativeTUNNetwork: @unchecked Sendable {
         guard geteuid() == 0 else {
             throw NativeRuntimeFailure("rootRequired", "修改系統代理必須在特權 helper 執行")
         }
-        guard let prefs = SCPreferencesCreate(nil, "Xiliu TUN Proxy Apply" as CFString, nil),
+        guard let prefs = SCPreferencesCreate(nil, "Tideway TUN Proxy Apply" as CFString, nil),
               SCPreferencesLock(prefs, false) else {
             throw NativeRuntimeFailure("proxyPreferencesBusy", "無法鎖定 SystemConfiguration 代理設定")
         }
@@ -594,7 +594,7 @@ package final class NativeTUNNetwork: @unchecked Sendable {
         guard SCPreferencesCommitChanges(prefs), SCPreferencesApplyChanges(prefs) else {
             throw NativeRuntimeFailure("proxyPreferencesCommitFailed", "提交 SystemConfiguration 代理變更失敗")
         }
-        guard let readbackPrefs = SCPreferencesCreate(nil, "Xiliu TUN Proxy Readback" as CFString, nil) else {
+        guard let readbackPrefs = SCPreferencesCreate(nil, "Tideway TUN Proxy Readback" as CFString, nil) else {
             throw NativeRuntimeFailure("proxyPreferencesCommitFailed", "回讀 SystemConfiguration 代理失敗")
         }
         for item in services {
@@ -613,7 +613,7 @@ package final class NativeTUNNetwork: @unchecked Sendable {
         guard geteuid() == 0 else {
             throw NativeRuntimeFailure("rootRequired", "還原系統代理必須在特權 helper 執行")
         }
-        guard let prefs = SCPreferencesCreate(nil, "Xiliu TUN Proxy Restore" as CFString, nil),
+        guard let prefs = SCPreferencesCreate(nil, "Tideway TUN Proxy Restore" as CFString, nil),
               SCPreferencesLock(prefs, false) else {
             throw NativeRuntimeFailure("proxyPreferencesBusy", "還原代理時無法鎖定 SystemConfiguration")
         }
@@ -661,7 +661,7 @@ package final class NativeTUNNetwork: @unchecked Sendable {
         return preserved
     }
 
-    // MARK: - Controlled Isolated PF Anchor (/sbin/pfctl -a xiliu.tun)
+    // MARK: - Controlled Isolated PF Anchor (/sbin/pfctl -a tideway.tun)
 
     package func applyPFAnchor(rules: String) throws {
         guard geteuid() == 0 else {
@@ -1125,7 +1125,7 @@ package final class NativeTUNNetwork: @unchecked Sendable {
         if let name = plan.interfaceName, if_nametoindex(name) > 0 {
             throw NativeRuntimeFailure("interfaceConflict", "指定 utun 已存在；保留其他工具")
         }
-        let key = "State:/Network/Service/local.xiliu.tun." + session.uuidString + "/DNS"
+        let key = "State:/Network/Service/local.tideway.tun." + session.uuidString + "/DNS"
         let result = NativeTUNJournal(
             sessionID: session,
             helperInstance: instance,

@@ -24,7 +24,7 @@ def main():
         cached=path.exists()
         if cached: data=path.read_bytes()
         else:
-            with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Xiliu-S0-A2-source'}),timeout=20) as response:
+            with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Tideway-S0-A2-source'}),timeout=20) as response:
                 assert response.url==url
                 data=response.read(512*1024+1)
         assert len(data)<=512*1024 and blob_digest(data)==e['sha'],e['path']

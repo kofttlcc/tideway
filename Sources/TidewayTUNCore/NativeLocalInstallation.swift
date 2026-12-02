@@ -9,23 +9,23 @@ import TidewayDaemonCore
 package enum NativeLocalInstallation {
     package static let release = "current"
     package static let previousRelease = "previous"
-    package static let root = URL(fileURLWithPath: "/Library/Application Support/XiliuLocal")
+    package static let root = URL(fileURLWithPath: "/Library/Application Support/TidewayLocal")
     package static var version: URL { root.appendingPathComponent("versions/" + release) }
-    package static var contents: URL { version.appendingPathComponent("Xiliu.app/Contents") }
+    package static var contents: URL { version.appendingPathComponent("Tideway.app/Contents") }
     package static var manifest: URL { version.appendingPathComponent("Installation.json") }
     package static var state: URL { root.appendingPathComponent("State") }
     package static var previousVersion: URL { root.appendingPathComponent("versions/" + previousRelease) }
-    package static var previousContents: URL { previousVersion.appendingPathComponent("Xiliu.app/Contents") }
+    package static var previousContents: URL { previousVersion.appendingPathComponent("Tideway.app/Contents") }
     package static var updates: URL { root.appendingPathComponent("Updates") }
     package static let transactionName = "local-service-update.json"
     package static let helperReadyName = "local-helper-ready.json"
-    package static let daemon = URL(fileURLWithPath: "/Library/LaunchDaemons/local.xiliu.native.tunhelper.plist")
+    package static let daemon = URL(fileURLWithPath: "/Library/LaunchDaemons/local.tideway.native.tunhelper.plist")
 
     package static var isLocalContents: (URL) -> Bool {
         { url in
             guard let info = try? Data(contentsOf: url.appendingPathComponent("Info.plist")),
                   let dictionary = try? PropertyListSerialization.propertyList(from: info, format: nil) as? [String: Any] else { return false }
-            return dictionary["XiliuTUNInstallationMode"] as? String == "local"
+            return dictionary["TidewayTUNInstallationMode"] as? String == "local"
         }
     }
 
@@ -504,10 +504,10 @@ package enum NativeLocalInstallation {
         close(runtimeFD)
 
         let expected = [
-            "app": ("Xiliu.app/Contents/MacOS/XiliuApp", NativeTUNPackage.appID),
-            "coreworker": ("Xiliu.app/Contents/Helpers/NativeCoreWorker", "local.xiliu.native.coreworker"),
-            "agent": ("Xiliu.app/Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent", try NativeRuntimeManifest.load(contents: targetContents).serviceName),
-            "helper": ("Xiliu.app/Contents/Library/LaunchServices/NativeTUNHelper", NativeTUNPackage.service),
+            "app": ("Tideway.app/Contents/MacOS/TidewayApp", NativeTUNPackage.appID),
+            "coreworker": ("Tideway.app/Contents/Helpers/NativeCoreWorker", "local.tideway.native.coreworker"),
+            "agent": ("Tideway.app/Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent", try NativeRuntimeManifest.load(contents: targetContents).serviceName),
+            "helper": ("Tideway.app/Contents/Library/LaunchServices/NativeTUNHelper", NativeTUNPackage.service),
         ]
         guard Set(definition.components.keys) == Set(expected.keys) else {
             throw NativeRuntimeFailure("localManifestInvalid", "安裝清單含未核定或缺少必要元件角色")
@@ -615,7 +615,7 @@ package enum NativeLocalInstallation {
             }
         }
         // Reject injected or unlisted app resources, including validly signed additions.
-        let enumerator = FileManager.default.enumerator(at: targetVersion.appendingPathComponent("Xiliu.app"), includingPropertiesForKeys: nil)
+        let enumerator = FileManager.default.enumerator(at: targetVersion.appendingPathComponent("Tideway.app"), includingPropertiesForKeys: nil)
         guard let enumerator else {
             throw NativeRuntimeFailure("localInventoryUnknown", "安裝內容未能列出")
         }
@@ -652,7 +652,7 @@ package enum NativeLocalInstallation {
               record.previousManifest.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil,
               record.previousDaemon.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil,
               phases.contains(record.phase),
-              record.exchangeName.range(of: "^\\.xiliu-daemon-exchange-[0-9A-Fa-f-]{36}$", options: .regularExpression) != nil,
+              record.exchangeName.range(of: "^\\.tideway-daemon-exchange-[0-9A-Fa-f-]{36}$", options: .regularExpression) != nil,
               ((!record.phase.hasPrefix("rollback") && !["currentStopped", "rolledBack"].contains(record.phase)) || record.rollbackEnabled != nil),
               record.previousDaemonInode > 0,
               record.stateInode > 0,

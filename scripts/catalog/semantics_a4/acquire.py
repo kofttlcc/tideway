@@ -17,7 +17,7 @@ DEPS={
  'bine':('cretz/bine','v0.2.0','github.com/cretz/bine'),
  'quic-go':('SagerNet/quic-go','v0.61.0-sing-box-mod.7','github.com/sagernet/quic-go')}
 def get(url,limit=8*1024*1024):
- req=urllib.request.Request(url,headers={'User-Agent':'Xiliu-S0-A4-public-source','Accept':'application/vnd.github+json'})
+ req=urllib.request.Request(url,headers={'User-Agent':'Tideway-S0-A4-public-source','Accept':'application/vnd.github+json'})
  with urllib.request.urlopen(req,timeout=30) as r:
   assert r.url==url,'unexpected redirect';d=r.read(limit+1)
  assert len(d)<=limit;return d

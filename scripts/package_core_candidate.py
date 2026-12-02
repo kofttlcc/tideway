@@ -39,7 +39,7 @@ def main():
     if features(expected) != features(actual):
         raise ValueError("candidate version, toolchain, tags or CGO differs from the fixed product core")
     stamp = datetime.datetime.now().astimezone()
-    app = root / ".build" / ("Xiliu-core-candidate-" + stamp.strftime("%Y%m%d-%H%M%S-%f") + ".app")
+    app = root / ".build" / ("Tideway-core-candidate-" + stamp.strftime("%Y%m%d-%H%M%S-%f") + ".app")
     clone_tree(base, app, symlinks=True)
     target = app / "Contents/Resources/sing-box"
     target.unlink()
@@ -48,9 +48,9 @@ def main():
     launch = plistlib.loads(launch_file.read_bytes())
     launch["ProgramArguments"][0] = str(app / "Contents/Resources/RuntimeAgent")
     launch_file.write_bytes(plistlib.dumps(launch))
-    run("/usr/bin/codesign", "--force", "--sign", "-", "--identifier", "local.xiliu.core.development",
+    run("/usr/bin/codesign", "--force", "--sign", "-", "--identifier", "local.tideway.core.development",
         "--options", "runtime", "--timestamp=none", str(target))
-    run("/usr/bin/codesign", "--force", "--sign", "-", "--identifier", "local.xiliu.app.development",
+    run("/usr/bin/codesign", "--force", "--sign", "-", "--identifier", "local.tideway.app.development",
         "--options", "runtime", "--timestamp=none", str(app))
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", str(app))
     receipt = {"createdAt": stamp.isoformat(), "bundle": str(app), "baseBundle": str(base),

@@ -30,7 +30,7 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 	"github.com/sagernet/sing/common/ntp"
 	"github.com/sagernet/sing/service"
-	"local.xiliu/nativeworker/internal/platform"
+	"local.tideway/nativeworker/internal/platform"
 )
 
 const (

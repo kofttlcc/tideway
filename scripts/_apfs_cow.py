@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Shared APFS Copy-on-Write (`clonefile`) staging and safe cleanup helpers for Xiliu scripts.
+"""Shared APFS Copy-on-Write (`clonefile`) staging and safe cleanup helpers for Tideway scripts.
 
 Design invariants:
 - Same-volume APFS file and directory copies use `libSystem.B.dylib`'s `clonefile(2)`
   (0 B physical disk write, zero `fsync`).
 - Cross-volume copies (e.g., VirtioFS shared workspace -> local APFS `/tmp` or staging dir,
   where `clonefile` returns `EXDEV`) cache large source files once atomically inside
-  `/private/tmp/xiliu-apfs-cow-cache/` keyed by `(st_dev, st_ino, st_mtime_ns, st_size)` and
+  `/private/tmp/tideway-apfs-cow-cache/` keyed by `(st_dev, st_ino, st_mtime_ns, st_size)` and
   `clonefile` from that local APFS seed on every subsequent copy.
 - When the destination itself resides on a non-APFS volume (e.g., VirtioFS `.build/`),
   gracefully falls back to streaming file copies without raising `EXDEV`.
@@ -24,7 +24,7 @@ import subprocess
 import uuid
 from pathlib import Path
 
-COW_CACHE_ROOT = Path(os.environ.get("XILIU_APFS_COW_CACHE", "/private/tmp/xiliu-apfs-cow-cache"))
+COW_CACHE_ROOT = Path(os.environ.get("TIDEWAY_APFS_COW_CACHE", "/private/tmp/tideway-apfs-cow-cache"))
 # Files smaller than 64 KiB are trivial and not worth extra seed-cache metadata entries.
 SEED_CACHE_THRESHOLD_BYTES = 64 * 1024
 

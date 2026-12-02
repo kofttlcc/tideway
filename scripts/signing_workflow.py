@@ -24,9 +24,9 @@ from signing_compositions import layouts as composition_layouts, code_identifier
 
 METADATA={'Contents/Resources/NativeRuntime.json','Contents/Resources/NativeTUN.json',
           'Contents/Resources/NativeSigningPolicy.json','Contents/Resources/NativeParentTrust.json'}
-OUTER={'Contents/MacOS/XiliuApp','Contents/_CodeSignature/CodeResources'}
+OUTER={'Contents/MacOS/TidewayApp','Contents/_CodeSignature/CodeResources'}
 COREWORKER_PATH='Contents/Helpers/NativeCoreWorker'
-COREWORKER_ID='local.xiliu.native.coreworker'
+COREWORKER_ID='local.tideway.native.coreworker'
 
 def components(app):
     legacy_dup_core = app / 'Contents/Resources/native-sing-box'
@@ -82,7 +82,7 @@ def load_workflow(path,team,phase):
 
 def copy_app(source,destination):
     source=safe_path(source);destination=require_output(destination)
-    require(source.name=='Xiliu.app' and source.is_dir() and destination.name=='Xiliu.app','explicit ordinary Xiliu.app required')
+    require(source.name=='Tideway.app' and source.is_dir() and destination.name=='Tideway.app','explicit ordinary Tideway.app required')
     before=inventory(source)
     destination.parent.mkdir(parents=True,exist_ok=True)
     clone_tree(source,destination,symlinks=False)
@@ -98,7 +98,7 @@ def preparation(app,team,receipt):
     """
     app=safe_path(app);context('development',team)
     info=plistlib.loads(read_regular(app/'Contents/Info.plist'))
-    require(info.get('CFBundleIdentifier')==APP_ID and info.get('XiliuComposition')=='native' and info.get('XiliuTUNInstallationMode')=='local','local native App required')
+    require(info.get('CFBundleIdentifier')==APP_ID and info.get('TidewayComposition')=='native' and info.get('TidewayTUNInstallationMode')=='local','local native App required')
     runtime=json.loads(read_regular(app/'Contents/Resources/NativeRuntime.json'))
     require(runtime.get('serviceName')==AGENT_ID and runtime.get('fixtureMode') in (None,False) and runtime.get('expectedClientFixture') is None,'fixed ordinary development agent required')
     catalog_dir=app/'Contents/Resources/Catalog'
@@ -132,7 +132,7 @@ def preparation(app,team,receipt):
 def refresh(source,destination,workflow,team,evidence):
     source=safe_path(source);workflow=safe_path(workflow);evidence=require_output(evidence)
     before=load_workflow(workflow,team,'human-inner-sign-required')
-    require(source.name=='Xiliu.app' and components(source)==before['paths'],'component set changed')
+    require(source.name=='Tideway.app' and components(source)==before['paths'],'component set changed')
     oldfiles=before['preparedFiles'];files,_=inventory(source)
     mutable=set(before['paths'].values())|{'Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/_CodeSignature/CodeResources',
       'Contents/Resources/ScriptWorker.app/Contents/_CodeSignature/CodeResources',

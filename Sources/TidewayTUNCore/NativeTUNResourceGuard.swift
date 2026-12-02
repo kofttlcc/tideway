@@ -3,7 +3,7 @@ import TidewayDaemonCore
 
 /// Pure JSONC resource boundary guard for the root `NativeTUNHelper` daemon.
 /// Mirrors `NativeDataAssetInspection.locations` + `NativeRuntimeResources.locations`
-/// without pulling in `XiliuNativeDocument`'s full CST editor target.
+/// without pulling in `TidewayNativeDocument`'s full CST editor target.
 package enum NativeTUNResourceGuard {
     private static let fileKeys: Set<String> = [
         "path", "ca_path", "certificate_path", "key_path", "client_certificate_path", "client_key_path",

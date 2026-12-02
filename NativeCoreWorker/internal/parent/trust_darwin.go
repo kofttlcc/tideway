@@ -25,7 +25,7 @@ import (
 )
 
 // ExpectedTeam can be populated at link time via
-// -ldflags "-X local.xiliu/nativeworker/internal/parent.ExpectedTeam=TEAMID".
+// -ldflags "-X local.tideway/nativeworker/internal/parent.ExpectedTeam=TEAMID".
 // Empty means validate against the sealed outer App / component TeamIdentifier
 // in development mode instead of pinning a placeholder constant.
 var ExpectedTeam = ""
@@ -122,7 +122,7 @@ func collectWatchedFiles(p Proof) []watchedFileStat {
 			versionDir := filepath.Dir(filepath.Dir(p.Contents))
 			candidates = append(candidates,
 				filepath.Join(versionDir, "Installation.json"),
-				"/Library/LaunchDaemons/local.xiliu.native.tunhelper.plist",
+				"/Library/LaunchDaemons/local.tideway.native.tunhelper.plist",
 			)
 		}
 	}
@@ -147,7 +147,7 @@ func peerMatchesFast(fd int, expected Peer, requirePPID bool) bool {
 	if requirePPID {
 		reqPPID = 1
 	}
-	rc := C.xiliu_parent_peer_matches(
+	rc := C.tideway_parent_peer_matches(
 		C.int(fd),
 		C.int(expected.PID),
 		C.uint32_t(expected.UID),
@@ -202,11 +202,11 @@ func Capture(fd int) (Proof, error) {
 		C.free(unsafe.Pointer(teamC))
 	}()
 	var code C.int
-	value := C.xiliu_parent_proof(C.int(fd), workerC, teamC, &code)
+	value := C.tideway_parent_proof(C.int(fd), workerC, teamC, &code)
 	if value == nil {
 		return p, fmt.Errorf("trustedParentKernelCodePathUnavailable:stage:%d", int(code))
 	}
-	defer C.xiliu_parent_free(unsafe.Pointer(value))
+	defer C.tideway_parent_free(unsafe.Pointer(value))
 	if e = json.Unmarshal([]byte(C.GoString(value)), &p); e != nil {
 		return p, e
 	}

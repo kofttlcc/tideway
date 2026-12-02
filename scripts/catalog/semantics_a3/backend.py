@@ -60,7 +60,7 @@ def main():
  'HelperNetworkIPC.swift':(98,110,'Contracts are not live helper/signing approval proof')}
  app=[]
  for name,(a,b,why) in app_ranges.items():
-  p=ROOT/'Sources/XiliuCore'/name;current=p.read_bytes();data=current
+  p=ROOT/'Sources/TidewayCore'/name;current=p.read_bytes();data=current
   snap=EVIDENCE/'source-observations'/name;snap.parent.mkdir(parents=True,exist_ok=True)
   if snap.exists():data=snap.read_bytes()
   else:snap.write_bytes(data)

@@ -53,7 +53,7 @@ static NSDictionary *dictionary(SCDynamicStoreRef store, NSString *key) {
 char *xp2_system_facts(int *error) {
     *error=0;
     @autoreleasepool {
-        SCDynamicStoreRef store=SCDynamicStoreCreate(NULL,CFSTR("local.xiliu.native.readonly"),NULL,NULL);
+        SCDynamicStoreRef store=SCDynamicStoreCreate(NULL,CFSTR("local.tideway.native.readonly"),NULL,NULL);
         if(!store){*error=EIO;return NULL;}
         NSMutableDictionary *result=[NSMutableDictionary dictionary];
         result[@"origin"]=@"SystemConfiguration/CoreWLAN read-only; no permission request";
@@ -113,7 +113,7 @@ char *xp2_system_facts(int *error) {
 char *xp2_path_facts(int *error) {
     *error=0;
     @autoreleasepool {
-        dispatch_queue_t queue=dispatch_queue_create("local.xiliu.native.path",DISPATCH_QUEUE_SERIAL);
+        dispatch_queue_t queue=dispatch_queue_create("local.tideway.native.path",DISPATCH_QUEUE_SERIAL);
         dispatch_semaphore_t first=dispatch_semaphore_create(0),joined=dispatch_semaphore_create(0);
         nw_path_monitor_t monitor=nw_path_monitor_create();
         if(!monitor){*error=ENOMEM;return NULL;}

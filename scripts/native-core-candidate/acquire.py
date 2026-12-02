@@ -29,7 +29,7 @@ def sha(data):
 def fetch(url):
     for attempt in range(4):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'Xiliu-pinned-production-inventory/1'}), timeout=30) as response:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'Tideway-pinned-production-inventory/1'}), timeout=30) as response:
                 return response.read()
         except (urllib.error.URLError, TimeoutError):
             if attempt == 3:

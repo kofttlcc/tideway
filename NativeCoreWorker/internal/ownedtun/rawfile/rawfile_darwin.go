@@ -12,7 +12,7 @@ import (
  "unsafe"
 
  "golang.org/x/sys/unix"
- "local.xiliu/nativeworker/internal/ownedtun/stopfd"
+ "local.tideway/nativeworker/internal/ownedtun/stopfd"
 )
 
 // Borrower must poison its original descriptor if the callback returns EBADF.

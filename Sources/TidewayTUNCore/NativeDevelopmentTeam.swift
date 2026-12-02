@@ -3,7 +3,7 @@ import Security
 
 package enum NativeDevelopmentTeam {
     package static var expected: String? {
-        if let configured = Bundle.main.object(forInfoDictionaryKey: "XiliuDevelopmentTeam") as? String {
+        if let configured = Bundle.main.object(forInfoDictionaryKey: "TidewayDevelopmentTeam") as? String {
             let trimmed = configured.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty, trimmed.range(of: "^[A-Z0-9]{10}$", options: .regularExpression) != nil {
                 return trimmed

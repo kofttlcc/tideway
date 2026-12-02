@@ -32,7 +32,7 @@ package enum NativeCompositionSigningLayout {
             } else {
                 role = "composition:" + entry.id
             }
-            result[role] = .init(id: entry.id, path: "Contents/" + entry.corePath, identifier: "local.xiliu.native.coreworker", sha256: entry.manifest.coreSHA256)
+            result[role] = .init(id: entry.id, path: "Contents/" + entry.corePath, identifier: "local.tideway.native.coreworker", sha256: entry.manifest.coreSHA256)
         }
         guard primary != nil else { throw NativeRuntimeFailure("signingRegistry", "組合缺少預設核心") }
         return result

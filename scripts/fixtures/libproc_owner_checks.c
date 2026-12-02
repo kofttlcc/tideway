@@ -15,7 +15,7 @@
 
 static int scenario,pid_calls,fd_calls,info_calls,token_calls,opened,closed,path_called;
 static uint64_t ticks;
-static xiliu_socket_query query;
+static tideway_socket_query query;
 enum { NORMAL,DUP,ZOMBIE,SHARED,MULTIPLE,SOCKET_REUSE,EXEC_CHANGE,UID_CHANGE,TOKEN_DENIED,TASK_DENIED,PATH_DENIED,PID_FULL,FD_FULL,PID_MISALIGNED,FD_MISALIGNED,PID_DENIED,FD_DENIED,SOCKET_DENIED,PID_CHANGED,DEADLINE,REMOTE_MISS,ZERO_GENERATION,ROOT,SETUID,FOREIGN_UID,WRONG_KIND,WRONG_TYPE,WRONG_PROTOCOL,WRONG_FAMILY,LISTENER,GENERATION_REUSE,SOCKET_ZERO };
 uid_t fixture_uid(void) {return scenario==ROOT?0:501;}
 uid_t fixture_ruid(void) {return scenario==SETUID?502:fixture_uid();}
@@ -75,7 +75,7 @@ int fixture_path(audit_token_t *token,void *buffer,uint32_t size) {(void)token;(
 static int run(int mode,int udp,const char *label,int expected) {
     scenario=mode;pid_calls=fd_calls=info_calls=token_calls=opened=closed=path_called=0;ticks=1000;
     memset(&query,0,sizeof(query));query.udp=udp;query.destination=1;query.local_port=40000;query.remote_port=8080;query.local[0]=127;query.local[3]=1;query.remote[0]=127;query.remote[3]=1;
-    char path[4096]={0};uint32_t uid=0;int got=xiliu_socket_owner(&query,path,&uid),pass=(got==expected && opened==closed && (got!=1 || (uid==501 && !strcmp(path,"/fixture/probe"))));
+    char path[4096]={0};uint32_t uid=0;int got=tideway_socket_owner(&query,path,&uid),pass=(got==expected && opened==closed && (got!=1 || (uid==501 && !strcmp(path,"/fixture/probe"))));
     printf("%s %s (%s)\n",pass?"PASS":"FAIL",label,udp?"UDP":"TCP");return !pass;
 }
 int main(void) {

@@ -23,8 +23,8 @@ import (
 	"github.com/sagernet/sing/common/json"
 	"github.com/sagernet/sing/service"
 	"github.com/sagernet/sing/service/filemanager"
-	"local.xiliu/nativeworker/internal/parent"
-	"local.xiliu/nativeworker/internal/platform"
+	"local.tideway/nativeworker/internal/parent"
+	"local.tideway/nativeworker/internal/platform"
 )
 
 const (

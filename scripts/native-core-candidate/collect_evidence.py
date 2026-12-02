@@ -41,7 +41,7 @@ def main():
   d=json.loads(p.read_text());n_before=d.get('networkBefore');n_after=d.get('networkAfter');reports.append({'run':str(p.parent),'resultSHA256':identify(p)['sha256'],'hasNetworkPair':n_before is not None and n_after is not None,'networkPairEqual':n_before==n_after if n_before is not None and n_after is not None else None,'reportedFixtureJoin':d.get('ownedFixturesJoined',d.get('fixtureJoined')),'rows':len(d.get('rows',[])),'scope':'mechanisms are controlled subprocess tests; direct locator is diagnostic; complete native runs preserve raw network values'})
  failed=BUILD/'runs/routes-70989c3e-2216-427a-83d1-b33c2e2fa140';failed_before={kind:identify(failed/('before-'+kind+'.bytes')) for kind in ['proxy','dns']}
  old=[]
- for name in ['xiliu-core-1.14.0-udp-source.1','xiliu-core-1.14.0-process-owner.1']:
+ for name in ['tideway-core-1.14.0-udp-source.1','tideway-core-1.14.0-process-owner.1']:
   directory=ROOT/'Vendor'/name;receipt=json.loads((directory/'build-receipt.json').read_text());actual=identify(directory/'sing-box');old.append({'directory':str(directory),'actualBinary':actual,'matchesHistoricalReceipt':actual['sha256']==receipt['coreSHA256'],'historicalReceipt':identify(directory/'build-receipt.json'),'scope':'current readback against historical build receipt; not a new pre-task baseline','executedOrModified':False})
  write(EVIDENCE/'older-core-readback.json',{'cores':old,'oldPatchesCoveredByOriginalBaseline':True,'officialCoreCoveredByOriginalBaseline':True})
  canonical=json.loads((EVIDENCE/'latest-build-corrected.json').read_text());attempt=Path(canonical['attempt']);pins=json.loads((attempt/'before-build-source/source-pins.json').read_text());selected={}

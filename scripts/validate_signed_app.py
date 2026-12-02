@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only validator for unsigned pre-packaged or Xcode-signed XiliuApp.app bundles.
+"""Read-only validator for unsigned pre-packaged or Xcode-signed TidewayApp.app bundles.
 
 Performs strictly read-only structural, manifest, plist, entitlement, and
 Apple Development codesign checks (`codesign -dvvv`, `--verify --deep --strict`).
@@ -43,7 +43,7 @@ SCRIPTWORKER_FORBIDDEN_ENTITLEMENTS = (
 
 FORBIDDEN_METADATA_PATTERNS = (
     "--sandbox" + "-probe",
-    "XILIU_" + "FIXTURE",
+    "TIDEWAY_" + "FIXTURE",
     "fixture" + "Mode",
     "Team" + "=NONE",
     "/" + "Users/",
@@ -52,15 +52,15 @@ FORBIDDEN_METADATA_PATTERNS = (
 )
 
 EXPECTED_COMPONENTS: tuple[tuple[str, str, str, bool], ...] = (
-    ("XiliuApp", ".", "local.xiliu.app.native.development", False),
-    ("NativeRuntimeAgent", "Contents/XPCServices/NativeRuntimeAgent.xpc", "local.xiliu.native.runtime.development", False),
-    ("NativeTUNHelper", "Contents/Library/LaunchServices/NativeTUNHelper", "local.xiliu.native.tunhelper", False),
-    ("NativeCoreWorker", "Contents/Helpers/NativeCoreWorker", "local.xiliu.native.coreworker", False),
-    ("ScriptWorker", "Contents/Resources/ScriptWorker.app", "local.xiliu.scriptworker", True),
+    ("TidewayApp", ".", "local.tideway.app.native.development", False),
+    ("NativeRuntimeAgent", "Contents/XPCServices/NativeRuntimeAgent.xpc", "local.tideway.native.runtime.development", False),
+    ("NativeTUNHelper", "Contents/Library/LaunchServices/NativeTUNHelper", "local.tideway.native.tunhelper", False),
+    ("NativeCoreWorker", "Contents/Helpers/NativeCoreWorker", "local.tideway.native.coreworker", False),
+    ("ScriptWorker", "Contents/Resources/ScriptWorker.app", "local.tideway.scriptworker", True),
 )
 
-LAUNCHDAEMON_PLIST_REL = "Contents/Library/LaunchDaemons/local.xiliu.native.tunhelper.plist"
-LAUNCHDAEMON_PROGRAM = "/Library/Application Support/XiliuLocal/versions/current/Xiliu.app/Contents/Library/LaunchServices/NativeTUNHelper"
+LAUNCHDAEMON_PLIST_REL = "Contents/Library/LaunchDaemons/local.tideway.native.tunhelper.plist"
+LAUNCHDAEMON_PROGRAM = "/Library/Application Support/TidewayLocal/versions/current/Tideway.app/Contents/Library/LaunchServices/NativeTUNHelper"
 EXPECTED_LICENSES = (
     "sing-box-LICENSE",
     "sing-LICENSE",
@@ -183,7 +183,7 @@ def scan_forbidden_metadata(app: Path, errors: list[str]) -> None:
         app / "Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/Info.plist",
         app / "Contents/Resources/ScriptWorker.app/Contents/Info.plist",
         app / LAUNCHDAEMON_PLIST_REL,
-        app / "Contents/Library/LaunchAgents/local.xiliu.native.runtime.development.plist",
+        app / "Contents/Library/LaunchAgents/local.tideway.native.runtime.development.plist",
         app / "Contents/Resources/NativeRuntime.json",
         app / "Contents/Resources/NativeTUN.json",
         app / "Contents/Resources/sing-box-distribution.json",
@@ -216,7 +216,7 @@ def validate_bundle(app: Path | str, mode: str, expected_team: str | None) -> di
 
     # 1. Structure & Mach-O binaries
     macho_paths = {
-        "XiliuApp": contents / "MacOS/XiliuApp",
+        "TidewayApp": contents / "MacOS/TidewayApp",
         "NativeRuntimeAgent": contents / "XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent",
         "NativeTUNHelper": contents / "Library/LaunchServices/NativeTUNHelper",
         "NativeCoreWorker": contents / "Helpers/NativeCoreWorker",
@@ -231,9 +231,9 @@ def validate_bundle(app: Path | str, mode: str, expected_team: str | None) -> di
 
     # 2. Bundle Info.plists & LaunchDaemon template
     info_checks = [
-        (contents / "Info.plist", "local.xiliu.app.native.development", "XiliuApp", "APPL"),
-        (contents / "XPCServices/NativeRuntimeAgent.xpc/Contents/Info.plist", "local.xiliu.native.runtime.development", "NativeRuntimeAgent", "XPC!"),
-        (contents / "Resources/ScriptWorker.app/Contents/Info.plist", "local.xiliu.scriptworker", "ScriptWorker", "APPL"),
+        (contents / "Info.plist", "local.tideway.app.native.development", "TidewayApp", "APPL"),
+        (contents / "XPCServices/NativeRuntimeAgent.xpc/Contents/Info.plist", "local.tideway.native.runtime.development", "NativeRuntimeAgent", "XPC!"),
+        (contents / "Resources/ScriptWorker.app/Contents/Info.plist", "local.tideway.scriptworker", "ScriptWorker", "APPL"),
     ]
     for plist_path, exp_id, exp_exec, exp_pkg in info_checks:
         if not is_regular_non_symlink(plist_path):
@@ -246,11 +246,11 @@ def validate_bundle(app: Path | str, mode: str, expected_team: str | None) -> di
             errors.append(f"{plist_path.relative_to(app)} CFBundleExecutable={info.get('CFBundleExecutable')!r}, want {exp_exec!r}")
         if info.get("CFBundlePackageType") != exp_pkg:
             errors.append(f"{plist_path.relative_to(app)} CFBundlePackageType={info.get('CFBundlePackageType')!r}, want {exp_pkg!r}")
-        if exp_exec == "XiliuApp":
-            if info.get("XiliuComposition") != "native":
-                errors.append(f"{plist_path.relative_to(app)} XiliuComposition={info.get('XiliuComposition')!r}, want 'native'")
-            if info.get("XiliuTUNInstallationMode") != "local":
-                errors.append(f"{plist_path.relative_to(app)} XiliuTUNInstallationMode={info.get('XiliuTUNInstallationMode')!r}, want 'local'")
+        if exp_exec == "TidewayApp":
+            if info.get("TidewayComposition") != "native":
+                errors.append(f"{plist_path.relative_to(app)} TidewayComposition={info.get('TidewayComposition')!r}, want 'native'")
+            if info.get("TidewayTUNInstallationMode") != "local":
+                errors.append(f"{plist_path.relative_to(app)} TidewayTUNInstallationMode={info.get('TidewayTUNInstallationMode')!r}, want 'local'")
             if info.get("CFBundleIconFile") != "AppIcon":
                 errors.append(f"{plist_path.relative_to(app)} CFBundleIconFile={info.get('CFBundleIconFile')!r}, want 'AppIcon'")
 
@@ -267,12 +267,12 @@ def validate_bundle(app: Path | str, mode: str, expected_team: str | None) -> di
         errors.append(f"Missing LaunchDaemon plist template: {LAUNCHDAEMON_PLIST_REL}")
     else:
         daemon = plistlib.loads(daemon_plist_path.read_bytes())
-        if daemon.get("Label") != "local.xiliu.native.tunhelper":
-            errors.append("LaunchDaemon plist Label must equal 'local.xiliu.native.tunhelper'")
+        if daemon.get("Label") != "local.tideway.native.tunhelper":
+            errors.append("LaunchDaemon plist Label must equal 'local.tideway.native.tunhelper'")
         if daemon.get("ProgramArguments") != [LAUNCHDAEMON_PROGRAM]:
             errors.append(f"LaunchDaemon ProgramArguments mismatch: {daemon.get('ProgramArguments')!r}")
-        if daemon.get("MachServices") != {"local.xiliu.native.tunhelper": True}:
-            errors.append("LaunchDaemon MachServices must map 'local.xiliu.native.tunhelper' -> true")
+        if daemon.get("MachServices") != {"local.tideway.native.tunhelper": True}:
+            errors.append("LaunchDaemon MachServices must map 'local.tideway.native.tunhelper' -> true")
         if daemon.get("UserName") != "root":
             errors.append("LaunchDaemon UserName must be 'root'")
         if "BundleProgram" in daemon:
@@ -285,7 +285,7 @@ def validate_bundle(app: Path | str, mode: str, expected_team: str | None) -> di
         errors.append("Missing Contents/Resources/NativeRuntime.json")
     else:
         runtime_json = json.loads(runtime_manifest_path.read_text(encoding="utf-8"))
-        if runtime_json.get("serviceName") != "local.xiliu.native.runtime.development":
+        if runtime_json.get("serviceName") != "local.tideway.native.runtime.development":
             errors.append(f"NativeRuntime.json serviceName mismatch: {runtime_json.get('serviceName')!r}")
         if runtime_json.get("adapterVersion") != "native-executable-1":
             errors.append(f"NativeRuntime.json adapterVersion mismatch: {runtime_json.get('adapterVersion')!r}")
@@ -313,7 +313,7 @@ def validate_bundle(app: Path | str, mode: str, expected_team: str | None) -> di
         tun_json = json.loads(tun_manifest_path.read_text(encoding="utf-8"))
         if tun_json.get("format") != 1:
             errors.append(f"NativeTUN.json format must be 1, got {tun_json.get('format')!r}")
-        if tun_json.get("agentIdentifier") != "local.xiliu.native.runtime.development":
+        if tun_json.get("agentIdentifier") != "local.tideway.native.runtime.development":
             errors.append(f"NativeTUN.json agentIdentifier mismatch: {tun_json.get('agentIdentifier')!r}")
         if is_regular_non_symlink(macho_paths["NativeCoreWorker"]):
             actual_worker_sha = sha256_file(macho_paths["NativeCoreWorker"])
@@ -443,10 +443,10 @@ def validate_bundle(app: Path | str, mode: str, expected_team: str | None) -> di
 
             policy_components = policy_json.get("components")
             expected_policy_layout = {
-                "coreworker": ("Contents/Helpers/NativeCoreWorker", "local.xiliu.native.coreworker", "NativeCoreWorker"),
-                "agent": ("Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent", "local.xiliu.native.runtime.development", "NativeRuntimeAgent"),
-                "helper": ("Contents/Library/LaunchServices/NativeTUNHelper", "local.xiliu.native.tunhelper", "NativeTUNHelper"),
-                "worker": ("Contents/Resources/ScriptWorker.app/Contents/MacOS/ScriptWorker", "local.xiliu.scriptworker", "ScriptWorker"),
+                "coreworker": ("Contents/Helpers/NativeCoreWorker", "local.tideway.native.coreworker", "NativeCoreWorker"),
+                "agent": ("Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent", "local.tideway.native.runtime.development", "NativeRuntimeAgent"),
+                "helper": ("Contents/Library/LaunchServices/NativeTUNHelper", "local.tideway.native.tunhelper", "NativeTUNHelper"),
+                "worker": ("Contents/Resources/ScriptWorker.app/Contents/MacOS/ScriptWorker", "local.tideway.scriptworker", "ScriptWorker"),
             }
             if not isinstance(policy_components, dict):
                 errors.append("NativeSigningPolicy.json missing components mapping")
@@ -481,8 +481,8 @@ def validate_bundle(app: Path | str, mode: str, expected_team: str | None) -> di
             if not isinstance(cw_entry, dict) or not is_regular_non_symlink(cw_bin) or cw_entry.get("sha256") != sha256_file(cw_bin) or not cw_cdhash or cw_entry.get("cdhash") != cw_cdhash:
                 errors.append("NativeParentTrust.json workers.NativeCoreWorker pin mismatch")
             expected_parents = {
-                "XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent": ("local.xiliu.native.runtime.development", "NativeRuntimeAgent"),
-                "Library/LaunchServices/NativeTUNHelper": ("local.xiliu.native.tunhelper", "NativeTUNHelper"),
+                "XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent": ("local.tideway.native.runtime.development", "NativeRuntimeAgent"),
+                "Library/LaunchServices/NativeTUNHelper": ("local.tideway.native.tunhelper", "NativeTUNHelper"),
             }
             pt_parents = pt_json.get("parents")
             if not isinstance(pt_parents, list):
@@ -498,7 +498,7 @@ def validate_bundle(app: Path | str, mode: str, expected_team: str | None) -> di
             origin_agent = pt_json.get("originAgent")
             agent_bin = contents / "XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent"
             agent_cdhash = components.get("NativeRuntimeAgent", {}).get("codesign", {}).get("cdhash")
-            if not isinstance(origin_agent, dict) or origin_agent.get("identifier") != "local.xiliu.native.runtime.development" or not is_regular_non_symlink(agent_bin) or origin_agent.get("sha256") != sha256_file(agent_bin) or not agent_cdhash or origin_agent.get("cdhash") != agent_cdhash:
+            if not isinstance(origin_agent, dict) or origin_agent.get("identifier") != "local.tideway.native.runtime.development" or not is_regular_non_symlink(agent_bin) or origin_agent.get("sha256") != sha256_file(agent_bin) or not agent_cdhash or origin_agent.get("cdhash") != agent_cdhash:
                 errors.append("NativeParentTrust.json originAgent pin mismatch")
 
     return {
@@ -518,9 +518,9 @@ def validate_bundle(app: Path | str, mode: str, expected_team: str | None) -> di
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Read-only validator for XiliuApp.app (unsigned pre-package or Xcode Apple Development signed).",
+        description="Read-only validator for TidewayApp.app (unsigned pre-package or Xcode Apple Development signed).",
     )
-    parser.add_argument("--app", required=True, type=str, help="Path to XiliuApp.app bundle to inspect")
+    parser.add_argument("--app", required=True, type=str, help="Path to TidewayApp.app bundle to inspect")
     parser.add_argument(
         "--mode",
         choices=("signed", "unsigned"),

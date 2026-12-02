@@ -61,7 +61,7 @@ static BOOL codePolicy(NSDictionary *info,NSString *team,BOOL development){
  if(!development)return !info[(__bridge NSString *)kSecCodeInfoTeamIdentifier] && (flags.unsignedIntValue&2) && ent.count==0;
  if(team.length!=10 || [team rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"] invertedSet]].location!=NSNotFound || !same(info[(__bridge NSString *)kSecCodeInfoTeamIdentifier],team) || !(flags.unsignedIntValue&0x10000) || (flags.unsignedIntValue&2))return NO;
  NSArray *certificates=info[(__bridge NSString *)kSecCodeInfoCertificates];if(![certificates isKindOfClass:NSArray.class] || certificates.count==0)return NO;NSString *leaf=CFBridgingRelease(SecCertificateCopySubjectSummary((__bridge SecCertificateRef)certificates[0]));if(![leaf hasPrefix:@"Apple Development:"])return NO;
- NSString *identifier=info[(__bridge NSString *)kSecCodeInfoIdentifier];NSDictionary *allowed=same(identifier,@"local.xiliu.native.coreworker")?@{@"com.apple.application-identifier":[team stringByAppendingFormat:@".%@",identifier],@"com.apple.developer.team-identifier":team}:@{};for(NSString *key in ent){if(![ent[key] isEqual:allowed[key]])return NO;}return YES;
+ NSString *identifier=info[(__bridge NSString *)kSecCodeInfoIdentifier];NSDictionary *allowed=same(identifier,@"local.tideway.native.coreworker")?@{@"com.apple.application-identifier":[team stringByAppendingFormat:@".%@",identifier],@"com.apple.developer.team-identifier":team}:@{};for(NSString *key in ent){if(![ent[key] isEqual:allowed[key]])return NO;}return YES;
 }
 #include "protected_installation_darwin.h"
 static NSDictionary *actor(audit_token_t channel) {
@@ -93,7 +93,7 @@ static BOOL sameStatIdentity(NSString *path, const struct stat *expected) {
         current.st_ctimespec.tv_sec == expected->st_ctimespec.tv_sec &&
         current.st_ctimespec.tv_nsec == expected->st_ctimespec.tv_nsec;
 }
-char *xiliu_parent_proof(int fd,const char *worker,const char *team,int *error) {
+char *tideway_parent_proof(int fd,const char *worker,const char *team,int *error) {
  *error=EPERM;if(trustAuxiliaryCleanup())return NULL;@autoreleasepool {
  if(!worker || !worker[0])REJECT(100);
  NSString *binary=@(worker);
@@ -144,7 +144,7 @@ char *xiliu_parent_proof(int fd,const char *worker,const char *team,int *error) 
  // Single nested signature verification for the outer .app bundle; tail check
  // enforces TOCTOU immutability of manifest, worker, peer, and CodeResources.
  NSDictionary *outer=signing(app,YES),*selfInfo=signing(binary,NO);
- if(!outer || !selfInfo || !same(selfInfo[(__bridge NSString *)kSecCodeInfoIdentifier],@"local.xiliu.native.coreworker"))REJECT(102);
+ if(!outer || !selfInfo || !same(selfInfo[(__bridge NSString *)kSecCodeInfoIdentifier],@"local.tideway.native.coreworker"))REJECT(102);
  NSData *bytes=boundedData(manifestPath,262144);if(!bytes)REJECT(103);
  NSDictionary *m=trustJSON(bytes);
  if(![m isKindOfClass:NSDictionary.class] || ![m[@"format"] isKindOfClass:NSNumber.class] || [m[@"format"] integerValue]<1)REJECT(104);
@@ -176,11 +176,11 @@ char *xiliu_parent_proof(int fd,const char *worker,const char *team,int *error) 
 
  NSDictionary *verifiedManifest=nil;
  if(development) {
-  if(!isProtectedAppContents(contents) || !protectedPath(contents) || !same(outer[(__bridge NSString *)kSecCodeInfoTeamIdentifier],effectiveTeam) || !same(selfInfo[(__bridge NSString *)kSecCodeInfoTeamIdentifier],effectiveTeam) || !same(outer[(__bridge NSString *)kSecCodeInfoIdentifier],@"local.xiliu.app.native.development"))REJECT(111);
+  if(!isProtectedAppContents(contents) || !protectedPath(contents) || !same(outer[(__bridge NSString *)kSecCodeInfoTeamIdentifier],effectiveTeam) || !same(selfInfo[(__bridge NSString *)kSecCodeInfoTeamIdentifier],effectiveTeam) || !same(outer[(__bridge NSString *)kSecCodeInfoIdentifier],@"local.tideway.app.native.development"))REJECT(111);
   // Perform full Installation.json + component verification ONCE per proof call.
   verifiedManifest=trustInstallationCached(contents,effectiveTeam,workerRel,prehashed);
   if(!verifiedManifest)REJECT(108);
-  if(!installationRoleFromManifest(verifiedManifest,workerRel,workerRel,@{@"identifier":@"local.xiliu.native.coreworker",@"sha256":workerPin[@"sha256"],@"cdhash":workerPin[@"cdhash"]}))REJECT(108);
+  if(!installationRoleFromManifest(verifiedManifest,workerRel,workerRel,@{@"identifier":@"local.tideway.native.coreworker",@"sha256":workerPin[@"sha256"],@"cdhash":workerPin[@"cdhash"]}))REJECT(108);
  }
  if(ordinary){if(outer[(__bridge NSString *)kSecCodeInfoTeamIdentifier] || selfInfo[(__bridge NSString *)kSecCodeInfoTeamIdentifier] || geteuid()==0)REJECT(110);}
 
@@ -244,14 +244,14 @@ char *xiliu_parent_proof(int fd,const char *worker,const char *team,int *error) 
  memcpy(value,out.bytes,out.length);value[out.length]=0;*error=0;return value;
  }
 }
-void xiliu_parent_free(void *value){free(value);}
+void tideway_parent_free(void *value){free(value);}
 static char *brokerJSON(NSDictionary *object,int *error) {
  if(!object || trustAuxiliaryCleanup()){*error=EPERM;return NULL;}NSData *d=[NSJSONSerialization dataWithJSONObject:object options:NSJSONWritingSortedKeys error:nil];if(!d || d.length>262144){*error=EINVAL;return NULL;}char *r=malloc(d.length+1);if(!r){*error=ENOMEM;return NULL;}memcpy(r,d.bytes,d.length);r[d.length]=0;*error=0;return r;
 }
-char *xiliu_broker_self(int *error) {
+char *tideway_broker_self(int *error) {
  @autoreleasepool {audit_token_t t={{0}};mach_msg_type_number_t n=TASK_AUDIT_TOKEN_COUNT;if(task_info(mach_task_self(),TASK_AUDIT_TOKEN,(task_info_t)&t,&n)!=KERN_SUCCESS || n!=TASK_AUDIT_TOKEN_COUNT){*error=EPERM;return NULL;}return brokerJSON(actor(t),error);}
 }
-char *xiliu_broker_resource(int fd,int *error) {
+char *tideway_broker_resource(int fd,int *error) {
  @autoreleasepool {
  struct stat a={0},b={0};if(fstat(fd,&a)){*error=errno;return NULL;}
  NSMutableDictionary *r=[@{@"device":@((uint64_t)a.st_dev),@"inode":@((uint64_t)a.st_ino),@"mode":@((uint32_t)(a.st_mode&S_IFMT))} mutableCopy];
@@ -266,7 +266,7 @@ char *xiliu_broker_resource(int fd,int *error) {
  }
 }
 
-int xiliu_broker_verify_utun_fast(
+int tideway_broker_verify_utun_fast(
     int fd,
     uint64_t expected_dev,
     uint64_t expected_ino,
@@ -303,7 +303,7 @@ int xiliu_broker_verify_utun_fast(
  return 0;
 }
 
-int xiliu_parent_peer_matches(
+int tideway_parent_peer_matches(
     int fd,
     int expected_pid,
     uint32_t expected_uid,

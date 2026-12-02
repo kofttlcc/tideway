@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-	"local.xiliu/nativeworker/internal/ownedtun"
-	"local.xiliu/nativeworker/internal/parent"
+	"local.tideway/nativeworker/internal/ownedtun"
+	"local.tideway/nativeworker/internal/parent"
 )
 
 const tunIdentityRecheckInterval = 30 * time.Second

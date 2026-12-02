@@ -40,7 +40,7 @@ def load_product_core(root):
     metadata = json.loads(manifest_path.read_text())
     if metadata.get("schema") != 1 or metadata.get("baseCoreCommit") != COMMIT or metadata.get("baseVersion") != "1.14.0":
         raise ValueError("unsupported product core base")
-    if metadata.get("distribution") not in {"sing-box-1.14.0+xiliu.udp-source.1", "sing-box-1.14.0+xiliu.process-owner.1"}:
+    if metadata.get("distribution") not in {"sing-box-1.14.0+tideway.udp-source.1", "sing-box-1.14.0+tideway.process-owner.1"}:
         raise ValueError("unsupported local core distribution")
     core = checked_file(root, metadata["corePath"], metadata["coreSHA256"])
     patch = checked_file(root, metadata["patchPath"], metadata["patchSHA256"])
@@ -49,7 +49,7 @@ def load_product_core(root):
     if any(build.get(key) != metadata[key] for key in ("baseCoreCommit", "coreSHA256", "patchSHA256")):
         raise ValueError("product core build receipt mismatch")
     assets = {"sing-box-local.patch": patch, "sing-box-build-receipt.json": receipt}
-    if metadata["distribution"] == "sing-box-1.14.0+xiliu.process-owner.1":
+    if metadata["distribution"] == "sing-box-1.14.0+tideway.process-owner.1":
         process_patch = checked_file(root, metadata.get("processPatchPath"), metadata.get("processPatchSHA256"))
         if build.get("processPatchSHA256") != metadata["processPatchSHA256"]:
             raise ValueError("product process patch receipt mismatch")

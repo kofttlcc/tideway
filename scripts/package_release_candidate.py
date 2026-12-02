@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Assemble the unsigned/ad-hoc SOP Phase E1.1 XiliuApp.app release candidate.
+"""Assemble the unsigned/ad-hoc SOP Phase E1.1 TidewayApp.app release candidate.
 
-Produces a clean candidate bundle under .build/release-candidate/XiliuApp.app
+Produces a clean candidate bundle under .build/release-candidate/TidewayApp.app
 with normalized permissions, inside-out ad-hoc runtime signatures, verified
 Vendor/Schema/License assets, LocalInstallPreparation.json, NativeRuntime.json,
 and NativeTUN.json. Never touches Keychain or private keys, never triggers XPC or
@@ -180,8 +180,8 @@ def verify_safe_permissions(app_path: Path) -> None:
                 raise ValueError(f"Unsafe POSIX permissions {oct(stat.S_IMODE(st.st_mode))} on {path}")
 
 
-DEFAULT_APP_VERSION = "20.17"
-DEFAULT_APP_BUILD = "20261128"
+DEFAULT_APP_VERSION = "21.0"
+DEFAULT_APP_BUILD = "20261202"
 PROTECTED_PREFIXES = ("/library/", "/applications/", "/system/")
 
 
@@ -237,7 +237,7 @@ def build_candidate(
     products_resolved = products_norm.resolve()
     if products_resolved.is_symlink() or not products_resolved.is_dir():
         raise ValueError(f"Expected non-symlink products directory: {products_resolved}")
-    prod_app = ensure_regular_non_symlink(products_resolved / "XiliuApp", anchor=products_resolved)
+    prod_app = ensure_regular_non_symlink(products_resolved / "TidewayApp", anchor=products_resolved)
     prod_agent = ensure_regular_non_symlink(products_resolved / "NativeRuntimeAgent", anchor=products_resolved)
     prod_helper = ensure_regular_non_symlink(products_resolved / "NativeTUNHelper", anchor=products_resolved)
     prod_scriptworker = ensure_regular_non_symlink(products_resolved / "ScriptWorker", anchor=products_resolved)
@@ -249,12 +249,12 @@ def build_candidate(
     sw_ent = ensure_regular_non_symlink(packaging_dir / "ScriptWorker.entitlements")
     min_ent = ensure_regular_non_symlink(apple_dev_dir / "Minimal.entitlements")
     common_xcconfig = ensure_regular_non_symlink(apple_dev_dir / "Common.xcconfig")
-    daemon_plist_src = ensure_regular_non_symlink(apple_dev_dir / "local.xiliu.native.tunhelper.plist")
-    agent_plist_src = ensure_regular_non_symlink(apple_dev_dir / "local.xiliu.native.runtime.development.plist")
+    daemon_plist_src = ensure_regular_non_symlink(apple_dev_dir / "local.tideway.native.tunhelper.plist")
+    agent_plist_src = ensure_regular_non_symlink(apple_dev_dir / "local.tideway.native.runtime.development.plist")
     app_icon_src = ensure_regular_non_symlink(ROOT / "Resources/Branding/AppIcon.icns")
 
     dest_resolved.mkdir(parents=True, exist_ok=False)
-    app_path = dest_resolved / "XiliuApp.app"
+    app_path = dest_resolved / "TidewayApp.app"
     contents = app_path / "Contents"
     resources = contents / "Resources"
 
@@ -271,27 +271,27 @@ def build_candidate(
     app_info = {
         "CFBundleDevelopmentRegion": "zh-Hant",
         "CFBundleDisplayName": "汐流",
-        "CFBundleExecutable": "XiliuApp",
+        "CFBundleExecutable": "TidewayApp",
         "CFBundleIconFile": "AppIcon",
         "CFBundleIconName": "AppIcon",
-        "CFBundleIdentifier": "local.xiliu.app.native.development",
+        "CFBundleIdentifier": "local.tideway.app.native.development",
         "CFBundleInfoDictionaryVersion": "6.0",
-        "CFBundleName": "Xiliu",
+        "CFBundleName": "Tideway",
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": app_version,
         "CFBundleVersion": app_build,
         "LSMinimumSystemVersion": "13.0",
         "NSHighResolutionCapable": True,
         "NSPrincipalClass": "NSApplication",
-        "XiliuComposition": "native",
-        "XiliuCoreDistribution": core_meta["distribution"],
-        "XiliuTUNInstallationMode": "local",
+        "TidewayComposition": "native",
+        "TidewayCoreDistribution": core_meta["distribution"],
+        "TidewayTUNInstallationMode": "local",
     }
     (contents / "Info.plist").write_bytes(plistlib.dumps(app_info))
 
     agent_info = {
         "CFBundleExecutable": "NativeRuntimeAgent",
-        "CFBundleIdentifier": "local.xiliu.native.runtime.development",
+        "CFBundleIdentifier": "local.tideway.native.runtime.development",
         "CFBundleInfoDictionaryVersion": "6.0",
         "CFBundleName": "NativeRuntimeAgent",
         "CFBundlePackageType": "XPC!",
@@ -303,7 +303,7 @@ def build_candidate(
 
     sw_info = {
         "CFBundleExecutable": "ScriptWorker",
-        "CFBundleIdentifier": "local.xiliu.scriptworker",
+        "CFBundleIdentifier": "local.tideway.scriptworker",
         "CFBundleInfoDictionaryVersion": "6.0",
         "CFBundleName": "ScriptWorker",
         "CFBundlePackageType": "APPL",
@@ -313,7 +313,7 @@ def build_candidate(
     }
     (resources / "ScriptWorker.app/Contents/Info.plist").write_bytes(plistlib.dumps(sw_info))
 
-    dst_app_bin = contents / "MacOS/XiliuApp"
+    dst_app_bin = contents / "MacOS/TidewayApp"
     dst_coreworker = contents / "Helpers/NativeCoreWorker"
     dst_helper = contents / "Library/LaunchServices/NativeTUNHelper"
     dst_agent_bin = contents / "XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent"
@@ -329,8 +329,8 @@ def build_candidate(
         for swift_bin in (dst_app_bin, dst_helper, dst_agent_bin, dst_sw_bin):
             strip_swift_executable(swift_bin)
 
-    copy_regular(daemon_plist_src, contents / "Library/LaunchDaemons/local.xiliu.native.tunhelper.plist", 0o644)
-    copy_regular(agent_plist_src, contents / "Library/LaunchAgents/local.xiliu.native.runtime.development.plist", 0o644)
+    copy_regular(daemon_plist_src, contents / "Library/LaunchDaemons/local.tideway.native.tunhelper.plist", 0o644)
+    copy_regular(agent_plist_src, contents / "Library/LaunchAgents/local.tideway.native.runtime.development.plist", 0o644)
     copy_regular(app_icon_src, resources / "AppIcon.icns", 0o644)
 
     for fname in ("catalog-manifest.json", "sing-box.schema.json"):
@@ -344,8 +344,8 @@ def build_candidate(
     for fname, fpath in (
         ("Common.xcconfig", common_xcconfig),
         ("Minimal.entitlements", min_ent),
-        ("local.xiliu.native.runtime.development.plist", agent_plist_src),
-        ("local.xiliu.native.tunhelper.plist", daemon_plist_src),
+        ("local.tideway.native.runtime.development.plist", agent_plist_src),
+        ("local.tideway.native.tunhelper.plist", daemon_plist_src),
     ):
         copy_regular(fpath, resources / "Packaging/AppleDevelopment" / fname, 0o644)
 
@@ -359,10 +359,10 @@ def build_candidate(
     normalize_permissions(app_path, executable_files)
 
     # Inside-out ad-hoc codesign for the 4 inner binaries/sub-bundles (never touches private keys)
-    _sw_cdhash = codesign_adhoc(resources / "ScriptWorker.app", "local.xiliu.scriptworker", sw_ent)
-    coreworker_cdhash = codesign_adhoc(dst_coreworker, "local.xiliu.native.coreworker", min_ent)
-    helper_cdhash = codesign_adhoc(dst_helper, "local.xiliu.native.tunhelper", min_ent)
-    agent_cdhash = codesign_adhoc(contents / "XPCServices/NativeRuntimeAgent.xpc", "local.xiliu.native.runtime.development", min_ent)
+    _sw_cdhash = codesign_adhoc(resources / "ScriptWorker.app", "local.tideway.scriptworker", sw_ent)
+    coreworker_cdhash = codesign_adhoc(dst_coreworker, "local.tideway.native.coreworker", min_ent)
+    helper_cdhash = codesign_adhoc(dst_helper, "local.tideway.native.tunhelper", min_ent)
+    agent_cdhash = codesign_adhoc(contents / "XPCServices/NativeRuntimeAgent.xpc", "local.tideway.native.runtime.development", min_ent)
 
     schema_sha = sha256_file(resources / "Catalog/sing-box.schema.json")
     packaged_worker_sha = sha256_file(dst_coreworker)
@@ -372,7 +372,7 @@ def build_candidate(
     packaged_helper_sha = sha256_file(dst_helper)
 
     runtime_manifest = {
-        "serviceName": "local.xiliu.native.runtime.development",
+        "serviceName": "local.tideway.native.runtime.development",
         "distribution": core_meta["distribution"],
         "coreOriginalSHA256": core_meta["workerSHA256"],
         "coreSHA256": packaged_core_sha,
@@ -396,7 +396,7 @@ def build_candidate(
         "coreCDHash": coreworker_cdhash,
         "agentSHA256": packaged_agent_sha,
         "agentCDHash": agent_cdhash,
-        "agentIdentifier": "local.xiliu.native.runtime.development",
+        "agentIdentifier": "local.tideway.native.runtime.development",
         "helperSHA256": packaged_helper_sha,
         "helperCDHash": helper_cdhash,
     }
@@ -408,7 +408,7 @@ def build_candidate(
     normalize_permissions(app_path, executable_files)
 
     # Outer ad-hoc codesign (without --deep so inner signatures remain intact)
-    _outer_cdhash = codesign_adhoc(app_path, "local.xiliu.app.native.development", min_ent)
+    _outer_cdhash = codesign_adhoc(app_path, "local.tideway.app.native.development", min_ent)
     normalize_permissions(app_path, executable_files)
     verify_safe_permissions(app_path)
     run_cmd("/usr/bin/codesign", "--verify", "--deep", "--strict", str(app_path))
@@ -429,7 +429,7 @@ def build_candidate(
         "networkSettingsChanged": False,
         "swiftBinariesStripped": strip_swift_binaries,
         "binaries": {
-            "XiliuApp": {"sha256": app_sha, "bytes": app_bytes},
+            "TidewayApp": {"sha256": app_sha, "bytes": app_bytes},
             "NativeRuntimeAgent": {"sha256": packaged_agent_sha, "bytes": dst_agent_bin.stat().st_size},
             "NativeTUNHelper": {"sha256": packaged_helper_sha, "bytes": dst_helper.stat().st_size},
             "NativeCoreWorker": {"sha256": packaged_worker_sha, "bytes": dst_coreworker.stat().st_size},
@@ -447,8 +447,8 @@ def build_candidate(
         "receipt": str(receipt_out),
         "appVersion": app_version,
         "appBuild": app_build,
-        "XiliuAppSHA256": app_sha,
-        "XiliuAppBytes": app_bytes,
+        "TidewayAppSHA256": app_sha,
+        "TidewayAppBytes": app_bytes,
         "release": release,
         "expectedTeam": expected_team,
         "keychainTouched": False,

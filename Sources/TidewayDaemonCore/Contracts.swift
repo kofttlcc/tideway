@@ -1,7 +1,7 @@
 import Foundation
 import CryptoKit
 
-public enum XiliuError: Error, LocalizedError, Equatable, CustomStringConvertible {
+public enum TidewayError: Error, LocalizedError, Equatable, CustomStringConvertible {
     case invalid(String), conflict(String), unsupported(String), timeout, unavailable(String)
     public var description: String {
         switch self {
@@ -21,8 +21,8 @@ public struct Operation: Codable, Equatable, Sendable {
     public let expectedRevision: UInt64
     public init(id: UUID = UUID(), expectedRevision: UInt64) { self.id = id; self.expectedRevision = expectedRevision }
     public func validate(currentRevision: UInt64) throws {
-        guard interfaceVersion == 1 else { throw XiliuError.unsupported("IPC interface version") }
-        guard expectedRevision == currentRevision else { throw XiliuError.conflict("stale revision") }
+        guard interfaceVersion == 1 else { throw TidewayError.unsupported("IPC interface version") }
+        guard expectedRevision == currentRevision else { throw TidewayError.conflict("stale revision") }
     }
 }
 public enum TriState: String, Codable, Sendable { case yes, no, unknown

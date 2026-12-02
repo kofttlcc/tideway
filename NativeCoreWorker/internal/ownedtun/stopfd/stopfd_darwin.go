@@ -11,7 +11,7 @@ import (
  "syscall"
 
  "golang.org/x/sys/unix"
- "local.xiliu/nativeworker/internal/parent"
+ "local.tideway/nativeworker/internal/parent"
 )
 
 // Receipt records original pipe ownership. It never treats an integer lookup

@@ -30,7 +30,7 @@ def official_entry(root, contents, original_manifest, *, fixed_only=False):
         raise ValueError('fixed official build metadata changed')
     if (original_manifest.get('coreOriginalSHA256') != ORIGINAL or original_manifest.get('coreVersion') != '1.14.2'
             or original_manifest.get('adapterVersion') != 'native-executable-1'
-            or not original_manifest.get('serviceName', '').startswith('local.xiliu.native.runtime.')
+            or not original_manifest.get('serviceName', '').startswith('local.tideway.native.runtime.')
             or original_manifest.get('fileDescriptorBudget') != 4096):
         raise ValueError('fixed official runtime manifest identity changed')
     if json.loads((contents/'Resources/NativeRuntime.json').read_bytes()) != original_manifest:
@@ -89,7 +89,7 @@ def pack(root, contents, original_manifest, receipt_path):
     directory.mkdir(parents=True)
     core = directory/'sing-box'
     shutil.copy2(source, core)
-    subprocess.run(['/usr/bin/codesign','--force','--sign','-','--identifier','local.xiliu.native.core.candidate',
+    subprocess.run(['/usr/bin/codesign','--force','--sign','-','--identifier','local.tideway.native.core.candidate',
                     '--options','runtime','--timestamp=none',str(core)],check=True,capture_output=True)
     version = subprocess.run([str(core),'version'],check=True,capture_output=True,text=True).stdout
     if version != proof['actualVersion']:

@@ -250,7 +250,7 @@ def main():
         'sourceEvidence':'fresh 1.14.1 source/schema; equal declarations/spans only; no A3/A4 dependency consumer closure inherited'}
     save(PROFILE/'profile.json',profile)
     add(str((PROFILE/'profile.json').relative_to(ROOT)),'closed-profile')
-    manifest={'version':'xiliu-native-app-resources-2','profileID':profile['id'],'contractSHA256':contractSHA,
+    manifest={'version':'tideway-native-app-resources-2','profileID':profile['id'],'contractSHA256':contractSHA,
         'runtimeModuleCount':profile['runtimeModuleCount'],'catalogFileCount':profile['catalogFileCount'],
         'files':[files[x] for x in sorted(files)],'pythonRequirement':'Python >=3.9 at /usr/bin/python3',
         'runtimeRegistered':False,'networkSettingsChanged':False}

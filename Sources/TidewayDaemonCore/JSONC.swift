@@ -13,12 +13,12 @@ public struct JSONCDocument: Sendable {
     public let root: Node
     public init(_ source: Data) throws {
         guard source.count <= 16 * 1024 * 1024, String(data: source, encoding: .utf8) != nil else {
-            throw XiliuError.invalid("JSONC size or UTF-8")
+            throw TidewayError.invalid("JSONC size or UTF-8")
         }
         var parser = Parser(bytes: Array(source))
         root = try parser.value(depth: 0)
         try parser.trivia()
-        guard parser.i == source.count else { throw XiliuError.invalid("trailing JSONC data at \(parser.i)") }
+        guard parser.i == source.count else { throw TidewayError.invalid("trailing JSONC data at \(parser.i)") }
         self.source = source
     }
     public init(_ text: String) throws { try self.init(Data(text.utf8)) }
@@ -27,7 +27,7 @@ public struct JSONCDocument: Sendable {
         for part in path {
             if n.kind == .array, let index = Int(part), n.elements.indices.contains(index) { n = n.elements[index] }
             else if let child = n.children[part] { n = child }
-            else { throw XiliuError.invalid("missing JSONC path") }
+            else { throw TidewayError.invalid("missing JSONC path") }
         }
         return n
     }
@@ -69,7 +69,7 @@ public struct JSONCDocument: Sendable {
                 } else if bytes[i+1] == 42 {
                     i += 2
                     while i + 1 < bytes.count && !(bytes[i] == 42 && bytes[i+1] == 47) { i += 1 }
-                    guard i + 1 < bytes.count else { throw XiliuError.invalid("unterminated comment") }
+                    guard i + 1 < bytes.count else { throw TidewayError.invalid("unterminated comment") }
                     i += 2
                 } else { break }
             }
@@ -84,12 +84,12 @@ public struct JSONCDocument: Sendable {
                 }
                 i += 1
             }
-            throw XiliuError.invalid("unterminated string")
+            throw TidewayError.invalid("unterminated string")
         }
         mutating func value(depth: Int) throws -> Node {
-            guard depth <= 128 else { throw XiliuError.invalid("JSONC nesting exceeds 128") }
+            guard depth <= 128 else { throw TidewayError.invalid("JSONC nesting exceeds 128") }
             try trivia(); let start = i
-            guard i < bytes.count else { throw XiliuError.invalid("missing value") }
+            guard i < bytes.count else { throw TidewayError.invalid("missing value") }
             var children = [String: Node](), elements = [Node]()
             let kind: Node.Kind
             switch bytes[i] {
@@ -98,19 +98,19 @@ public struct JSONCDocument: Sendable {
                 kind = object ? .object : .array; i += 1; try trivia()
                 while i < bytes.count && bytes[i] != close {
                     if object {
-                        guard bytes[i] == 34 else { throw XiliuError.invalid("object key at \(i)") }
+                        guard bytes[i] == 34 else { throw TidewayError.invalid("object key at \(i)") }
                         let key = try string(); try trivia()
-                        guard children[key] == nil else { throw XiliuError.invalid("duplicate key \(key)") }
-                        guard i < bytes.count && bytes[i] == 58 else { throw XiliuError.invalid("missing colon") }
+                        guard children[key] == nil else { throw TidewayError.invalid("duplicate key \(key)") }
+                        guard i < bytes.count && bytes[i] == 58 else { throw TidewayError.invalid("missing colon") }
                         i += 1; children[key] = try value(depth: depth + 1)
                     } else { elements.append(try value(depth: depth + 1)) }
                     try trivia()
-                    guard i < bytes.count else { throw XiliuError.invalid("unclosed container") }
+                    guard i < bytes.count else { throw TidewayError.invalid("unclosed container") }
                     if bytes[i] == close { break }
-                    guard bytes[i] == 44 else { throw XiliuError.invalid("missing comma") }
+                    guard bytes[i] == 44 else { throw TidewayError.invalid("missing comma") }
                     i += 1; try trivia()
                 }
-                guard i < bytes.count && bytes[i] == close else { throw XiliuError.invalid("unclosed container") }
+                guard i < bytes.count && bytes[i] == close else { throw TidewayError.invalid("unclosed container") }
                 i += 1
             case 34: kind = .string; _ = try string()
             default:
@@ -120,7 +120,7 @@ public struct JSONCDocument: Sendable {
                 else if token == "true" || token == "false" { kind = .bool }
                 else {
                     guard token.range(of: #"^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$"#, options: .regularExpression) != nil else {
-                        throw XiliuError.invalid("invalid primitive at \(start)")
+                        throw TidewayError.invalid("invalid primitive at \(start)")
                     }
                     kind = .number
                 }

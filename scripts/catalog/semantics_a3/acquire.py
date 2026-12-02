@@ -15,7 +15,7 @@ DEPENDENCIES={
  'go':('golang/go','go1.26.8','candidate Go toolchain, not just module minimum')}
 
 def get(url,limit=8*1024*1024):
-    request=urllib.request.Request(url,headers={'User-Agent':'Xiliu-S0-A3-public-source','Accept':'application/vnd.github+json'})
+    request=urllib.request.Request(url,headers={'User-Agent':'Tideway-S0-A3-public-source','Accept':'application/vnd.github+json'})
     with urllib.request.urlopen(request,timeout=30) as response:
         if response.url!=url:raise ValueError('unexpected source redirect')
         data=response.read(limit+1)

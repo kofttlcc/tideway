@@ -8,7 +8,7 @@
 | **下游依賴 (Downstream)** | 無（為遠端 Linux ARM64 階段最後一個工作包；完成後拉回本機 Mac 編譯、測試、簽署、打包交付） |
 | **執行分支 (Branch)** | `feat/tideway-v21-upgrade` |
 | **標準提交訊息 (Commit Message)** | `refactor(brand): complete atomic rebrand from Xiliu to Tideway with safe legacy upgrade and data migration` |
-| **目前狀態 (Status)** | `PENDING` |
+| **目前狀態 (Status)** | `DONE_REMOTE` |
 
 ---
 

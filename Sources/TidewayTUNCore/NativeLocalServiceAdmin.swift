@@ -18,7 +18,7 @@ package enum NativeLocalServiceAdmin {
         try observation.revalidate()
         if operation == "finalize" {
             guard try !serviceState().registered else { throw NativeRuntimeFailure("localServiceConflict", "同名系統服務已存在；拒絕初次安裝覆蓋") }
-            for path in [NativeLocalInstallation.state.path,NativeLocalInstallation.daemon.path,"/Library/Application Support/Xiliu/NativeTUN"] {
+            for path in [NativeLocalInstallation.state.path,NativeLocalInstallation.daemon.path,"/Library/Application Support/Tideway/NativeTUN"] {
                 var value=stat();guard lstat(path,&value) != 0,errno==ENOENT else{throw NativeRuntimeFailure("localInitialConflict","新或舊的狀態／服務已存在或未知；拒絕初次安裝，不讀取或覆寫")}
             }
             try createDaemon(trust: trust)
@@ -96,7 +96,7 @@ package enum NativeLocalServiceAdmin {
                 previousDaemon: previous.definition.daemonSHA256, currentDaemon: current.definition.daemonSHA256,
                 previousDaemonDevice: daemonIdentity.device, previousDaemonInode: daemonIdentity.inode,
                 stateDevice: stateIdentity.device, stateInode: stateIdentity.inode, stateOwner: stateIdentity.owner, stateGroup: stateIdentity.group, stateMode: stateIdentity.mode,
-                previousEnabled: try NativeLocalInstallation.serviceEnabled(), exchangeName: ".xiliu-daemon-exchange-" + UUID().uuidString,
+                previousEnabled: try NativeLocalInstallation.serviceEnabled(), exchangeName: ".tideway-daemon-exchange-" + UUID().uuidString,
                 currentDaemonDevice: nil, currentDaemonInode: nil,
                 phase: "prepared", rollbackEnabled: nil)
             try saveUpdate(record, current: current, previous: previous, initial: true)

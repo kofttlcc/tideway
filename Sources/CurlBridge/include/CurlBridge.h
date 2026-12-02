@@ -1,5 +1,5 @@
-#ifndef XILIU_CURL_BRIDGE_H
-#define XILIU_CURL_BRIDGE_H
+#ifndef TIDEWAY_CURL_BRIDGE_H
+#define TIDEWAY_CURL_BRIDGE_H
 #include <stddef.h>
 typedef struct XCCancel XCCancel;
 typedef struct {int code;long status;long request_size;long sent_size;unsigned char *body;size_t body_length;char *headers;size_t headers_length;} XCResponse;

@@ -44,7 +44,7 @@ def refine(corrected):
 \t\treturn nil, ErrNotFound
 \t}
 '''
- text=replace_once(text,before,after);text=replace_once(text,'\tvar q C.xiliu_socket_query\n','\tvar q C.xiliu_socket_query\n\tq.budget_ns = C.uint64_t(remaining)\n')
+ text=replace_once(text,before,after);text=replace_once(text,'\tvar q C.tideway_socket_query\n','\tvar q C.tideway_socket_query\n\tq.budget_ns = C.uint64_t(remaining)\n')
  text=replace_once(text,'\treturn &adapter.ConnectionOwner{UserId:', '\tif err := ctx.Err(); err != nil {\n\t\treturn nil, err\n\t}\n\treturn &adapter.ConnectionOwner{UserId:');text=text.replace('// No extra cache. Concurrent misses fail closed instead of queuing scans.','// One in-flight scan, at most sixteen waiters, and a total 100 ms lookup budget.');p.write_text(text)
  p=corrected/'common/process/searcher_darwin_libproc_nocgo.go';text=p.read_text();text=replace_once(text,'import (\n','import (\n\t"context"\n');text=replace_once(text,'func findDarwinLibprocOwner(network string,','func findDarwinLibprocOwner(ctx context.Context, network string,');p.write_text(text)
  p=corrected/'common/process/searcher_darwin_shared.go';text=p.read_text();text=replace_once(text,'import (\n','import (\n\t"context"\n');text=replace_once(text,'return findDarwinLibprocOwner(N.NetworkName(network),','return findDarwinLibprocOwner(context.Background(), N.NetworkName(network),');p.write_text(text)

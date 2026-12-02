@@ -19,11 +19,12 @@ import (
 )
 
 const (
-	fakeIPStateFileName   = "xiliu-fakeip-state.json"
-	maxFakeIPMappings     = 65536
-	maxFakeIPStateBytes   = 16 * 1024 * 1024
-	fakeIPPersistDebounce = 20 * time.Second
-	fakeIPMaxPersistDelay = 60 * time.Second
+	fakeIPStateFileName       = "tideway-fakeip-state.json"
+	legacyFakeIPStateFileName = "xiliu-fakeip-state.json"
+	maxFakeIPMappings         = 65536
+	maxFakeIPStateBytes       = 16 * 1024 * 1024
+	fakeIPPersistDebounce     = 20 * time.Second
+	fakeIPMaxPersistDelay     = 60 * time.Second
 )
 
 var _ adapter.FakeIPStorage = (*reloadableFakeIPStorage)(nil)
@@ -43,7 +44,7 @@ type fakeIPDiskState struct {
 }
 
 // reloadableFakeIPStorage is an adapter.FakeIPStorage retained by Engine across
-// in-place Reload() calls and atomically persisted to <workingDir>/xiliu-fakeip-state.json
+// in-place Reload() calls and atomically persisted to <workingDir>/tideway-fakeip-state.json
 // so active TUN/FakeIP mappings survive Stop/Start and worker restarts.
 // When the FakeIP CIDR changes, sing-box's fakeip.Store.Start() detects the metadata
 // mismatch and calls FakeIPReset() cleanly.
@@ -240,7 +241,12 @@ func readFakeIPStateFile(dir string) (*fakeIPDiskState, bool) {
 	statePath := filepath.Join(dir, fakeIPStateFileName)
 	fd, err := unix.Open(statePath, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, false
+		legacyPath := filepath.Join(dir, legacyFakeIPStateFileName)
+		fd, err = unix.Open(legacyPath, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return nil, false
+		}
+		statePath = legacyPath
 	}
 	file := os.NewFile(uintptr(fd), statePath)
 	defer func() { _ = file.Close() }()
@@ -268,7 +274,7 @@ func writeFakeIPStateAtomic(dir string, state fakeIPDiskState) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".xiliu-fakeip-state-*.tmp")
+	tmp, err := os.CreateTemp(dir, ".tideway-fakeip-state-*.tmp")
 	if err != nil {
 		return err
 	}
@@ -299,6 +305,7 @@ func writeFakeIPStateAtomic(dir string, state fakeIPDiskState) error {
 		return err
 	}
 	cleanupTmp = false
+	_ = os.Remove(filepath.Join(dir, legacyFakeIPStateFileName))
 	return nil
 }
 
@@ -306,6 +313,7 @@ func removeFakeIPStateFile(dir string) error {
 	if dir == "" {
 		return nil
 	}
+	_ = os.Remove(filepath.Join(dir, legacyFakeIPStateFileName))
 	err := os.Remove(filepath.Join(dir, fakeIPStateFileName))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

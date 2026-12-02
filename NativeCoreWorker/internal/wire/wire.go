@@ -20,9 +20,9 @@ import (
 
 	C "github.com/sagernet/sing-box/constant"
 	"golang.org/x/sys/unix"
-	"local.xiliu/nativeworker/internal/parent"
-	"local.xiliu/nativeworker/internal/platform"
-	"local.xiliu/nativeworker/internal/session"
+	"local.tideway/nativeworker/internal/parent"
+	"local.tideway/nativeworker/internal/platform"
+	"local.tideway/nativeworker/internal/session"
 )
 
 const (

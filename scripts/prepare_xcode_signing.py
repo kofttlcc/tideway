@@ -6,7 +6,7 @@ Enforces the C23 boundary:
   and ad-hoc runtime signatures can be structured into Xcode projects.
 - Raw SwiftPM build products are rejected at the workflow loading boundary.
 - External CodeSign targets (PBXLegacyTarget) invoke /usr/bin/codesign with
-  --options runtime,expires and $(XILIU_HUMAN_IDENTITY).
+  --options runtime,expires and $(TIDEWAY_HUMAN_IDENTITY).
 - Targets sign explicit new Candidate copies without Xcode's automatic Info.plist
   or resource processing. Inner and outer projects/schemes are separate phases.
 - Zero Keychain access, zero private key operations, no signing performed by scripts.
@@ -28,11 +28,11 @@ def create_project(app,workflow,team,destination,phase):
     expected='human-inner-sign-required' if phase=='inner' else 'human-outer-sign-required'
     value=load_workflow(workflow,team,expected);app=safe_path(app);dest=require_output(destination)
     context('development',team);dest.mkdir(parents=True)
-    copied=copy_app(app,dest/'Candidate/Xiliu.app')
+    copied=copy_app(app,dest/'Candidate/Tideway.app')
     project=dest/'HumanSigning.xcodeproj';project.mkdir()
     minimal=plistlib.dumps({});(dest/'Minimal.entitlements').write_bytes(minimal)
     (dest/'ScriptWorker.entitlements').write_bytes(plistlib.dumps({'com.apple.security.app-sandbox':True}))
-    (dest/'Team.xcconfig').write_text('DEVELOPMENT_TEAM = '+team+'\nXILIU_HUMAN_IDENTITY =\n')
+    (dest/'Team.xcconfig').write_text('DEVELOPMENT_TEAM = '+team+'\nTIDEWAY_HUMAN_IDENTITY =\n')
     (dest/'Human.xcconfig').write_text('''#include "Team.xcconfig"
 CODE_SIGN_IDENTITY = Apple Development
 CODE_SIGN_STYLE = Manual
@@ -55,7 +55,7 @@ ENABLE_APP_SANDBOX = NO
         code_relative=str(code.relative_to(dest))
         title=('Inner-'+name.replace(':','-')) if phase=='inner' else 'Outer-App'
         ent='ScriptWorker.entitlements' if name=='worker' else 'Minimal.entitlements'
-        flags='--force --sign "$(XILIU_HUMAN_IDENTITY)" --identifier '+identifier(name)+' --options runtime,expires --timestamp=none --entitlements "$(PROJECT_DIR)/'+ent+'" "$(PROJECT_DIR)/'+code_relative+'"'
+        flags='--force --sign "$(TIDEWAY_HUMAN_IDENTITY)" --identifier '+identifier(name)+' --options runtime,expires --timestamp=none --entitlements "$(PROJECT_DIR)/'+ent+'" "$(PROJECT_DIR)/'+code_relative+'"'
         configuration=add(title+'-config',{'isa':'XCBuildConfiguration','name':'HumanDevelopment','baseConfigurationReference':configfile,
           'buildSettings':{'PRODUCT_BUNDLE_IDENTIFIER':identifier(name),'CODE_SIGN_ENTITLEMENTS':ent,'DEVELOPMENT_TEAM':team}})
         configlist=add(title+'-configs',{'isa':'XCConfigurationList','buildConfigurations':[configuration],'defaultConfigurationIsVisible':0,'defaultConfigurationName':'HumanDevelopment'})

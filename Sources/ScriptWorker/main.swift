@@ -484,11 +484,11 @@ private func instrumentAsyncFunctions(_ source: String, in context: JSContext) -
                 replacements.append(SpanReplacement(
                     start: tokens[i].start,
                     end: tokens[nameIdx].end,
-                    text: "function \(name)(...__xiliu_args) { return __xiliuWrapAsync(async function \(name)"
+                    text: "function \(name)(...__tideway_args) { return __tidewayWrapAsync(async function \(name)"
                 ))
-                suffixes.append((tokens[closeBrace].end, ord, ").apply(this, __xiliu_args); }"))
+                suffixes.append((tokens[closeBrace].end, ord, ").apply(this, __tideway_args); }"))
             } else {
-                prefixes.append((tokens[i].start, ord, "__xiliuWrapAsync("))
+                prefixes.append((tokens[i].start, ord, "__tidewayWrapAsync("))
                 suffixes.append((tokens[closeBrace].end, ord, ")"))
             }
             continue
@@ -511,7 +511,7 @@ private func instrumentAsyncFunctions(_ source: String, in context: JSContext) -
             }
             orderSeq += 1
             let ord = orderSeq
-            prefixes.append((tokens[i].start, ord, "__xiliuWrapAsync("))
+            prefixes.append((tokens[i].start, ord, "__tidewayWrapAsync("))
             suffixes.append((tokens[endIdx].end, ord, ")"))
             continue
         }
@@ -532,7 +532,7 @@ private func instrumentAsyncFunctions(_ source: String, in context: JSContext) -
             }
             orderSeq += 1
             let ord = orderSeq
-            prefixes.append((tokens[i].start, ord, "__xiliuWrapAsync("))
+            prefixes.append((tokens[i].start, ord, "__tidewayWrapAsync("))
             suffixes.append((tokens[endIdx].end, ord, ")"))
             continue
         }
@@ -554,7 +554,7 @@ private func instrumentAsyncFunctions(_ source: String, in context: JSContext) -
             orderSeq += 1
             let ord = orderSeq
             replacements.append(SpanReplacement(start: tokens[i].start, end: tokens[i + 1].start, text: ""))
-            prefixes.append((tokens[closeParen + 1].end, ord, " return __xiliuWrapAsyncPromise((async () => {"))
+            prefixes.append((tokens[closeParen + 1].end, ord, " return __tidewayWrapAsyncPromise((async () => {"))
             suffixes.append((tokens[closeBrace].start, ord, " })()); "))
         }
     }
@@ -656,7 +656,7 @@ context.setObject(done, forKeyedSubscript: "__done" as NSString)
 context.setObject(rpc, forKeyedSubscript: "__rpc" as NSString)
 context.setObject(timer, forKeyedSubscript: "__timer" as NSString)
 context.setObject(unhandledRejection, forKeyedSubscript: "__unhandledRejection" as NSString)
-context.setObject(["system": "macOS", "language": "zh-Hant", "compatibility": "Xiliu Tideway native/JSC"], forKeyedSubscript: "$environment" as NSString)
+context.setObject(["system": "macOS", "language": "zh-Hant", "compatibility": "Tideway Tideway native/JSC"], forKeyedSubscript: "$environment" as NSString)
 for (key, value) in globals {
     guard ["$argument", "$script", "$network", "$event", "$input", "$trigger", "$cronexp", "$environment"].contains(key) else { continue }
     context.setObject(value, forKeyedSubscript: key as NSString)
@@ -805,8 +805,8 @@ context.evaluateScript(#"""
       return wrapAsyncPromise(fn.apply(this, args));
     };
   }
-  Object.defineProperty(globalThis, "__xiliuWrapAsyncPromise", { value: wrapAsyncPromise, writable: false, enumerable: false, configurable: false });
-  Object.defineProperty(globalThis, "__xiliuWrapAsync", { value: wrapAsync, writable: false, enumerable: false, configurable: false });
+  Object.defineProperty(globalThis, "__tidewayWrapAsyncPromise", { value: wrapAsyncPromise, writable: false, enumerable: false, configurable: false });
+  Object.defineProperty(globalThis, "__tidewayWrapAsync", { value: wrapAsync, writable: false, enumerable: false, configurable: false });
 
   globalThis.__checkUnhandledRejections = function () {
     if (!complete && unhandled.size > 0) {
@@ -970,7 +970,7 @@ let checkUnhandledRejections = context.objectForKeyedSubscript("__checkUnhandled
 context.evaluateScript("delete globalThis.__deliver; delete globalThis.__checkUnhandledRejections")
 let instrumentedSource = instrumentAsyncFunctions(source, in: context)
 if !ended {
-    context.evaluateScript(instrumentedSource, withSourceURL: URL(string: "xiliu-script://selected-version"))
+    context.evaluateScript(instrumentedSource, withSourceURL: URL(string: "tideway-script://selected-version"))
     if !ended { _ = checkUnhandledRejections?.call(withArguments: []) }
 }
 while !ended {

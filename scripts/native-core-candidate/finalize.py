@@ -84,7 +84,7 @@ Wildcard 原始報告以「沒找到 Python」誤把找到另一 holder 的官�
 
 `receipt.json`、schema、catalog-reference、三份 patch、source/core、source/sing、public licenses/NOTICE 及 acquisition/build provenance 位於獨立候選目錄。完整 raw／失敗／historical source／final runners／四份 T0 independent readback 位於本 evidence packet；3,263 個 runtime/build/inspection raw copies 已保存。core binary 各有 exact SHA 並留原 build output，未重複複製所有中間 binary。
 
-canonical unique **source/library/embed inputs 為 7,517**；T0 的 **7,519** 包含另外兩個相同 binary outputs，bytes/count 在 `source-count-reconciliation.json` 對齊。三份 patch 的 final diff 僅在新 core 8 個、新 sing 2 個來源檔案；既有 product、XiliuCore／ProcessIdentityBridge 公開契約、DB schema、AGENTS、主方案、README、acceptance 未變。原官方與兩個 1.14.0 修正核心對歷史 receipt 的 bytes/SHA 核對通過。
+canonical unique **source/library/embed inputs 為 7,517**；T0 的 **7,519** 包含另外兩個相同 binary outputs，bytes/count 在 `source-count-reconciliation.json` 對齊。三份 patch 的 final diff 僅在新 core 8 個、新 sing 2 個來源檔案；既有 product、TidewayCore／ProcessIdentityBridge 公開契約、DB schema、AGENTS、主方案、README、acceptance 未變。原官方與兩個 1.14.0 修正核心對歷史 receipt 的 bytes/SHA 核對通過。
 
 此專案實際無 `.git`，因此保留 before/patch/provenance/readback，未自行初始化或建立 commit。沒有安裝 helper、切換代理、改系統 DNS/路由、讀／產生真實私鑰、選取 App default 或取消原開發暫停點。下一包 O01/O06 組合與 GUI 明確選用由 T0 另行 dispatch；本候選的選用需要使用本 receipt 身分，不沿用原官方 binary SHA 的信任宣告。
 

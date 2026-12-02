@@ -20,7 +20,7 @@ def layouts(registry):
             require(identifier=='official-'+version,'official composition ID/version mismatch');code_id=COREWORKER_ID
         else:
             require(origin=='local-corrected-candidate' and identifier=='local-corrected-1' and version=='1.14.2','unsupported origin/role')
-            code_id='local.xiliu.native.core.candidate'
+            code_id='local.tideway.native.core.candidate'
         path=entry.get('corePath')
         if path=='Helpers/NativeCoreWorker':
             require(origin=='official-fixed-vendor' and primary is None and identifier==registry.get('defaultID'),'single official default primary required')
@@ -39,6 +39,6 @@ def layouts(registry):
 def code_identifier(role):
     require(role.startswith('composition:'),'composition role required')
     identifier=role[len('composition:'):]
-    if identifier=='local-corrected-1':return 'local.xiliu.native.core.candidate'
+    if identifier=='local-corrected-1':return 'local.tideway.native.core.candidate'
     require(identifier in {'official-'+version for version in VERSIONS},'unreviewed executable role')
     return COREWORKER_ID

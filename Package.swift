@@ -9,11 +9,11 @@ let releaseExecutableLinkerSettings: [LinkerSetting] = [
 ]
 
 let package = Package(
-    name: "Xiliu", platforms: [.macOS(.v13)],
+    name: "Tideway", platforms: [.macOS(.v13)],
     products: [
-        .library(name: "XiliuCore", targets: ["XiliuCore"]),
-        .library(name: "XiliuTestSupport", targets: ["XiliuTestSupport"]),
-        .executable(name: "XiliuApp", targets: ["XiliuApp"]),
+        .library(name: "TidewayCore", targets: ["TidewayCore"]),
+        .library(name: "TidewayTestSupport", targets: ["TidewayTestSupport"]),
+        .executable(name: "TidewayApp", targets: ["TidewayApp"]),
         .executable(name: "NativeRuntimeAgent", targets: ["NativeRuntimeAgent"]),
         .executable(name: "NativeTUNHelper", targets: ["NativeTUNHelper"]),
         .executable(name: "ScriptWorker", targets: ["ScriptWorker"]),
@@ -29,13 +29,13 @@ let package = Package(
             swiftSettings: releaseSwiftSettings
         ),
         .target(
-            name: "XiliuCore",
+            name: "TidewayCore",
             dependencies: ["TidewayDaemonCore", "CurlBridge", "ProcessIdentityBridge"],
             swiftSettings: releaseSwiftSettings,
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),
         .target(
-            name: "XiliuNativeDocument",
+            name: "TidewayNativeDocument",
             swiftSettings: releaseSwiftSettings
         ),
         .target(
@@ -45,14 +45,14 @@ let package = Package(
             linkerSettings: [.linkedFramework("SystemConfiguration"), .linkedFramework("CoreFoundation")]
         ),
         .target(
-            name: "XiliuNativeTransport",
-            dependencies: ["TidewayTUNCore", "XiliuCore", "XiliuNativeDocument", "NativeListenerBridge", "NativeRouteBridge"],
+            name: "TidewayNativeTransport",
+            dependencies: ["TidewayTUNCore", "TidewayCore", "TidewayNativeDocument", "NativeListenerBridge", "NativeRouteBridge"],
             swiftSettings: releaseSwiftSettings,
             linkerSettings: [.linkedFramework("SystemConfiguration"), .linkedFramework("CoreFoundation"), .linkedFramework("IOKit")]
         ),
         .executableTarget(
             name: "NativeRuntimeAgent",
-            dependencies: ["XiliuNativeTransport"],
+            dependencies: ["TidewayNativeTransport"],
             swiftSettings: releaseSwiftSettings,
             linkerSettings: releaseExecutableLinkerSettings
         ),
@@ -63,18 +63,18 @@ let package = Package(
             linkerSettings: releaseExecutableLinkerSettings
         ),
         .target(
-            name: "XiliuNativeValidation",
-            dependencies: ["XiliuNativeDocument"],
+            name: "TidewayNativeValidation",
+            dependencies: ["TidewayNativeDocument"],
             swiftSettings: releaseSwiftSettings
         ),
         .target(
-            name: "XiliuNativeUI",
-            dependencies: ["XiliuNativeDocument", "XiliuNativeValidation"],
+            name: "TidewayNativeUI",
+            dependencies: ["TidewayNativeDocument", "TidewayNativeValidation"],
             swiftSettings: releaseSwiftSettings
         ),
         .executableTarget(
-            name: "XiliuApp",
-            dependencies: ["XiliuCore", "XiliuNativeUI", "XiliuNativeDocument", "XiliuNativeTransport"],
+            name: "TidewayApp",
+            dependencies: ["TidewayCore", "TidewayNativeUI", "TidewayNativeDocument", "TidewayNativeTransport"],
             swiftSettings: releaseSwiftSettings,
             linkerSettings: releaseExecutableLinkerSettings
         ),
@@ -84,18 +84,18 @@ let package = Package(
             swiftSettings: releaseSwiftSettings,
             linkerSettings: [.linkedFramework("JavaScriptCore")] + releaseExecutableLinkerSettings
         ),
-        .target(name: "XiliuTestSupport", path: "Tests/XiliuTestSupport"),
-        .testTarget(name: "XiliuNativeDocumentTests", dependencies: ["XiliuNativeDocument", "XiliuTestSupport"]),
-        .testTarget(name: "XiliuNativeValidationTests", dependencies: ["XiliuNativeValidation", "XiliuNativeDocument"]),
-        .testTarget(name: "XiliuCoreTests", dependencies: ["XiliuCore", "TidewayDaemonCore", "XiliuTestSupport"]),
-        .testTarget(name: "XiliuNativeUITests", dependencies: ["XiliuNativeUI", "XiliuNativeDocument", "XiliuNativeValidation", "XiliuTestSupport"]),
+        .target(name: "TidewayTestSupport", path: "Tests/TidewayTestSupport"),
+        .testTarget(name: "TidewayNativeDocumentTests", dependencies: ["TidewayNativeDocument", "TidewayTestSupport"]),
+        .testTarget(name: "TidewayNativeValidationTests", dependencies: ["TidewayNativeValidation", "TidewayNativeDocument"]),
+        .testTarget(name: "TidewayCoreTests", dependencies: ["TidewayCore", "TidewayDaemonCore", "TidewayTestSupport"]),
+        .testTarget(name: "TidewayNativeUITests", dependencies: ["TidewayNativeUI", "TidewayNativeDocument", "TidewayNativeValidation", "TidewayTestSupport"]),
         .testTarget(
-            name: "XiliuNativeTransportTests",
-            dependencies: ["XiliuNativeTransport", "TidewayTUNCore", "TidewayDaemonCore", "XiliuCore", "XiliuNativeDocument", "ProcessIdentityBridge", "NativeRouteBridge", "NativeListenerBridge", "XiliuTestSupport"]
+            name: "TidewayNativeTransportTests",
+            dependencies: ["TidewayNativeTransport", "TidewayTUNCore", "TidewayDaemonCore", "TidewayCore", "TidewayNativeDocument", "ProcessIdentityBridge", "NativeRouteBridge", "NativeListenerBridge", "TidewayTestSupport"]
         ),
         .testTarget(
-            name: "XiliuAppTests",
-            dependencies: ["XiliuApp", "XiliuCore", "TidewayDaemonCore", "TidewayTUNCore", "XiliuNativeUI", "XiliuNativeDocument", "XiliuNativeTransport", "XiliuTestSupport"]
+            name: "TidewayAppTests",
+            dependencies: ["TidewayApp", "TidewayCore", "TidewayDaemonCore", "TidewayTUNCore", "TidewayNativeUI", "TidewayNativeDocument", "TidewayNativeTransport", "TidewayTestSupport"]
         ),
     ],
     swiftLanguageModes: [.v6]

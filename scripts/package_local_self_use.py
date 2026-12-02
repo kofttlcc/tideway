@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare a local Installer delivery for Xiliu. Never installs or registers it."""
+"""Prepare a local Installer delivery for Tideway. Never installs or registers it."""
 
 from __future__ import annotations
 
@@ -22,9 +22,17 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 from _apfs_cow import clone_file, clone_tree, safe_rmtree
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = "/Library/Application Support/XiliuLocal"
-SERVICE = "local.xiliu.native.tunhelper"
+BASE = "/Library/Application Support/TidewayLocal"
+SERVICE = "local.tideway.native.tunhelper"
 DAEMON = "/Library/LaunchDaemons/" + SERVICE + ".plist"
+
+LEGACY_BASE = "/Library/Application Support/XiliuLocal"
+LEGACY_SERVICE = "local.xiliu.native.tunhelper"
+LEGACY_DAEMON = "/Library/LaunchDaemons/" + LEGACY_SERVICE + ".plist"
+LEGACY_APP_LINK = "/Applications/Xiliu.app"
+LEGACY_PF_ANCHORS = ("xiliu.tun", "com.apple/xiliu.tun")
+LEGACY_APP_PROCESS_PATTERN = "^/Library/Application Support/XiliuLocal/.*/Contents/MacOS/XiliuApp$"
+LEGACY_HELPER_REL = "/versions/current/Xiliu.app/Contents/Library/LaunchServices/NativeTUNHelper"
 RELEASE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$")
 
 
@@ -40,7 +48,7 @@ def validate_release(value: str) -> str:
 
 def version_paths(release: str) -> tuple[str, str]:
     version_root = BASE + "/versions/" + release
-    helper = version_root + "/Xiliu.app/Contents/Library/LaunchServices/NativeTUNHelper"
+    helper = version_root + "/Tideway.app/Contents/Library/LaunchServices/NativeTUNHelper"
     return version_root, helper
 
 
@@ -132,19 +140,58 @@ def installer_scripts(
             BASE,
             BASE + "/versions",
             version_root,
-            version_root + "/Xiliu.app",
-            version_root + "/Xiliu.app/Contents",
-            version_root + "/Xiliu.app/Contents/Library",
-            version_root + "/Xiliu.app/Contents/Library/LaunchServices",
+            version_root + "/Tideway.app",
+            version_root + "/Tideway.app/Contents",
+            version_root + "/Tideway.app/Contents/Library",
+            version_root + "/Tideway.app/Contents/Library/LaunchServices",
         ]
     pre = prelude() + "".join("protect_directory " + shell_literal(path) + "\n" for path in parents)
     if operation == "finalize":
         if initial:
             state_dir = BASE + "/State"
             snapshot_file = state_dir + "/tun-recovery-snapshot.json"
-            old_helper = version_root + "/Xiliu.app/Contents/Library/LaunchServices/NativeTUNHelper"
-            legacy_dir = "/Library/Application Support/Xiliu/NativeTUN"
+            old_helper = version_root + "/Tideway.app/Contents/Library/LaunchServices/NativeTUNHelper"
+            legacy_dir = "/Library/Application Support/Tideway/NativeTUN"
             pre += "export LANG=C LC_ALL=C\n"
+            pre += "# === Safe Legacy Upgrade Cleanup (isolated migration block) ===\n"
+            pre += "legacy_base=" + shell_literal(LEGACY_BASE) + "\n"
+            pre += "legacy_service=" + shell_literal(LEGACY_SERVICE) + "\n"
+            pre += "legacy_daemon=" + shell_literal(LEGACY_DAEMON) + "\n"
+            pre += 'legacy_helper="$legacy_base' + LEGACY_HELPER_REL + '"\n'
+            pre += 'legacy_state="$legacy_base/State"\n'
+            pre += 'set +e\nlegacy_svc_out=$(/bin/launchctl print "system/$legacy_service" 2>&1)\nlegacy_svc_rc=$?\nset -e\n'
+            pre += 'if [ -e "$legacy_base" ] || [ -L "$legacy_base" ] || [ -e "$legacy_daemon" ] || [ -L "$legacy_daemon" ] || [ "$legacy_svc_rc" != 113 ]; then\n'
+            pre += "    /usr/bin/pkill -TERM -f " + shell_literal(LEGACY_APP_PROCESS_PATTERN) + " 2>/dev/null || true\n"
+            pre += "    legacy_wait=0\n"
+            pre += '    while [ "$legacy_wait" -lt 25 ]; do\n'
+            pre += "        if ! /usr/bin/pgrep -f " + shell_literal(LEGACY_APP_PROCESS_PATTERN) + " >/dev/null 2>&1; then break; fi\n"
+            pre += "        /bin/sleep 0.2\n"
+            pre += "        legacy_wait=$((legacy_wait + 1))\n"
+            pre += "    done\n"
+            pre += '    if [ -d "$legacy_state" ] && [ ! -L "$legacy_state" ] && [ -f "$legacy_helper" ] && [ ! -L "$legacy_helper" ] && [ "$(/usr/bin/stat -f %u "$legacy_helper")" = 0 ]; then\n'
+            pre += '        "$legacy_helper" --local-service-disable >/dev/null 2>&1 || /bin/launchctl bootout "system/$legacy_service" >/dev/null 2>&1 || true\n'
+            pre += "    else\n"
+            pre += '        /bin/launchctl bootout "system/$legacy_service" >/dev/null 2>&1 || true\n'
+            pre += "    fi\n"
+            for legacy_anchor in LEGACY_PF_ANCHORS:
+                pre += "    /sbin/pfctl -a " + shell_literal(legacy_anchor) + " -F all >/dev/null 2>&1 || true\n"
+            pre += "    legacy_backup=" + shell_literal(LEGACY_BASE + ".backup-") + '"$(/bin/date +%Y%m%d-%H%M%S)"\n'
+            pre += '    if [ -e "$legacy_backup" ] || [ -L "$legacy_backup" ]; then\n'
+            pre += "        legacy_idx=1\n"
+            pre += '        while [ -e "${legacy_backup}-${legacy_idx}" ] || [ -L "${legacy_backup}-${legacy_idx}" ]; do legacy_idx=$((legacy_idx + 1)); done\n'
+            pre += '        legacy_backup="${legacy_backup}-${legacy_idx}"\n'
+            pre += "    fi\n"
+            pre += '    /bin/mkdir -m 0755 "$legacy_backup"\n'
+            pre += '    if [ -e "$legacy_base" ] || [ -L "$legacy_base" ]; then\n'
+            pre += '        /bin/mv "$legacy_base" "$legacy_backup/XiliuLocal"\n'
+            pre += "    fi\n"
+            pre += '    if [ -e "$legacy_daemon" ] || [ -L "$legacy_daemon" ]; then\n'
+            pre += '        /bin/mv "$legacy_daemon" "$legacy_backup/' + LEGACY_SERVICE + '.plist.bak"\n'
+            pre += "    fi\n"
+            pre += "fi\n"
+            pre += "if [ -L " + shell_literal(LEGACY_APP_LINK) + " ]; then\n"
+            pre += "    /bin/rm -f " + shell_literal(LEGACY_APP_LINK) + " >/dev/null 2>&1 || true\n"
+            pre += "fi\n"
             pre += "[ ! -e " + shell_literal(legacy_dir) + " ] && [ ! -L " + shell_literal(legacy_dir) + " ] || exit 77\n"
             pre += "set +e\nservice_check=$(/bin/launchctl print " + shell_literal("system/" + SERVICE) + " 2>&1)\nservice_rc=$?\nset -e\n"
             pre += (
@@ -158,10 +205,10 @@ def installer_scripts(
                 + shell_literal(DAEMON)
                 + ' ] || [ "$service_rc" != 113 ]; then\n'
             )
-            pre += "    /usr/bin/pkill -TERM -f '^/Library/Application Support/XiliuLocal/.*/Contents/MacOS/XiliuApp$' 2>/dev/null || true\n"
+            pre += "    /usr/bin/pkill -TERM -f '^/Library/Application Support/TidewayLocal/.*/Contents/MacOS/TidewayApp$' 2>/dev/null || true\n"
             pre += "    wait_tries=0\n"
             pre += '    while [ "$wait_tries" -lt 25 ]; do\n'
-            pre += "        if ! /usr/bin/pgrep -f '^/Library/Application Support/XiliuLocal/.*/Contents/MacOS/XiliuApp$' >/dev/null 2>&1; then break; fi\n"
+            pre += "        if ! /usr/bin/pgrep -f '^/Library/Application Support/TidewayLocal/.*/Contents/MacOS/TidewayApp$' >/dev/null 2>&1; then break; fi\n"
             pre += "        /bin/sleep 0.2\n"
             pre += "        wait_tries=$((wait_tries + 1))\n"
             pre += "    done\n"
@@ -188,22 +235,22 @@ def installer_scripts(
             pre += "    fi\n"
             pre += '    /bin/mkdir -m 0755 "$backup_dir"\n'
             pre += "    if [ -e " + shell_literal(BASE) + " ] || [ -L " + shell_literal(BASE) + " ]; then\n"
-            pre += "        /bin/mv " + shell_literal(BASE) + ' "$backup_dir/XiliuLocal"\n'
+            pre += "        /bin/mv " + shell_literal(BASE) + ' "$backup_dir/TidewayLocal"\n'
             pre += "    fi\n"
             pre += "    if [ -e " + shell_literal(DAEMON) + " ] || [ -L " + shell_literal(DAEMON) + " ]; then\n"
             pre += "        /bin/mv " + shell_literal(DAEMON) + ' "$backup_dir/' + SERVICE + '.plist.bak"\n'
             pre += "    fi\n"
             pre += "    /bin/launchctl enable " + shell_literal("system/" + SERVICE) + " >/dev/null 2>&1 || true\n"
             pre += "fi\n"
-            pre += "# Prune older XiliuLocal.backup-* directories so at most 1 latest backup remains\n"
+            pre += "# Prune combined TidewayLocal.backup-* and legacy backups so at most 1 latest backup remains\n"
             pre += "kept_backups=0\n"
-            pre += '(/bin/ls -1dt ' + shell_literal(BASE + ".backup-") + '* 2>/dev/null || true) | while IFS= read -r old_backup; do\n'
+            pre += '(/bin/ls -1dt ' + shell_literal(BASE + ".backup-") + '* ' + shell_literal(LEGACY_BASE + ".backup-") + '* 2>/dev/null || true) | while IFS= read -r old_backup; do\n'
             pre += '    [ -n "$old_backup" ] || continue\n'
             pre += '    [ -d "$old_backup" ] && [ ! -L "$old_backup" ] || continue\n'
             pre += '    kept_backups=$((kept_backups + 1))\n'
             pre += '    if [ "$kept_backups" -le 1 ]; then continue; fi\n'
             pre += '    case "$old_backup" in\n'
-            pre += '        ' + shell_literal(BASE + ".backup-") + '?*)\n'
+            pre += '        ' + shell_literal(BASE + ".backup-") + '?*|' + shell_literal(LEGACY_BASE + ".backup-") + '?*)\n'
             pre += '            /bin/chmod -RN "$old_backup" >/dev/null 2>&1 || true\n'
             pre += '            /bin/rm -rf "$old_backup" >/dev/null 2>&1 || true\n'
             pre += '            ;;\n'
@@ -224,13 +271,13 @@ def installer_scripts(
         for path in parents + [BASE, BASE + "/versions", version_root]
     )
     if initial and operation == "finalize":
-        target_app = version_root + "/Xiliu.app"
+        target_app = version_root + "/Tideway.app"
         post += "# Apply Apple File System Compression (AFSC) BEFORE helper service finalization\n"
         post += "apply_afsc_compression() {\n"
         post += "    src_app=" + shell_literal(target_app) + "\n"
         post += "    stage_root=" + shell_literal(BASE) + "/.afsc-stage-$$\n"
-        post += '    staged_app="$stage_root/Xiliu.app"\n'
-        post += '    old_app="$stage_root/Xiliu.app.uncompressed"\n'
+        post += '    staged_app="$stage_root/Tideway.app"\n'
+        post += '    old_app="$stage_root/Tideway.app.uncompressed"\n'
         post += '    /bin/rm -rf "$stage_root" >/dev/null 2>&1 || true\n'
         post += '    /bin/mkdir -m 0700 "$stage_root" || return 1\n'
         post += '    if ! (/usr/bin/ditto -c --norsrc "$src_app" - | /usr/bin/ditto -x --hfsCompression - "$staged_app"); then\n'
@@ -267,10 +314,10 @@ def installer_scripts(
     post += "".join(
         "protect_directory " + shell_literal(path) + "\n"
         for path in [
-            version_root + "/Xiliu.app",
-            version_root + "/Xiliu.app/Contents",
-            version_root + "/Xiliu.app/Contents/Library",
-            version_root + "/Xiliu.app/Contents/Library/LaunchServices",
+            version_root + "/Tideway.app",
+            version_root + "/Tideway.app/Contents",
+            version_root + "/Tideway.app/Contents/Library",
+            version_root + "/Tideway.app/Contents/Library/LaunchServices",
         ]
     )
     post += "protect_file " + shell_literal(helper) + "\n"
@@ -283,8 +330,8 @@ def installer_scripts(
         post += "protect_file " + shell_literal(version_root + "/Installation.json") + "\n"
         post += 'actual=$(/usr/bin/shasum -a 256 ' + shell_literal(version_root + "/Installation.json") + '); [ "${actual%% *}" = ' + shell_literal(manifest_sha) + " ] || exit 86\n"
     if initial:
-        app_link = "/Applications/Xiliu.app"
-        target_app = version_root + "/Xiliu.app"
+        app_link = "/Applications/Tideway.app"
+        target_app = version_root + "/Tideway.app"
         post += shell_literal(helper) + " " + shell_literal("--local-service-" + operation) + "\n"
         post += "if [ ! -e " + shell_literal(app_link) + " ] || [ -L " + shell_literal(app_link) + " ]; then\n"
         post += "    /bin/ln -sfn " + shell_literal(target_app) + " " + shell_literal(app_link) + "\n"
@@ -352,7 +399,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--products")
     p.add_argument("--destination", required=True)
-    p.add_argument("--release", default=default_release(), help="Versioned release folder name under XiliuLocal/versions/")
+    p.add_argument("--release", default=default_release(), help="Versioned release folder name under TidewayLocal/versions/")
     p.add_argument("--signing-mode", choices=["ad-hoc", "development"], default="ad-hoc")
     p.add_argument("--expected-team")
     p.add_argument("--signed-app")
@@ -384,7 +431,7 @@ def main() -> None:
         if not report["passed"]:
             raise ValueError(f"signed app failed validation: {report['errors']}")
         delivery.mkdir(parents=True, exist_ok=False)
-        app = delivery / "Xiliu.app"
+        app = delivery / "Tideway.app"
         clone_tree(app_src, app, symlinks=False)
     else:
         if not args.products or args.expected_team or args.signed_app or args.workflow or args.final_package:
@@ -395,7 +442,7 @@ def main() -> None:
         script_worker = _validate_input_path(args.script_worker, "script-worker") if args.script_worker else None
         delivery = _validate_destination(args.destination)
         product_sources: dict[str, Path] = {}
-        for name in ("XiliuApp", "NativeRuntimeAgent", "NativeTUNHelper", "ScriptWorker"):
+        for name in ("TidewayApp", "NativeRuntimeAgent", "NativeTUNHelper", "ScriptWorker"):
             src = script_worker if (name == "ScriptWorker" and script_worker is not None) else (products / name)
             if src.is_symlink() or not src.is_file():
                 raise ValueError(f"Expected regular non-symlink build product: {src}")
@@ -418,22 +465,22 @@ def main() -> None:
                 release=release,
                 previous_release="current",
             )
-            app = delivery / "Xiliu.app"
-            shutil.move(str(candidate_stage / "XiliuApp.app"), str(app))
+            app = delivery / "Tideway.app"
+            shutil.move(str(candidate_stage / "TidewayApp.app"), str(app))
         finally:
             safe_rmtree(candidate_stage)
             safe_rmtree(staged_products)
         info_path = app / "Contents/Info.plist"
         info = plistlib.loads(info_path.read_bytes())
-        info["XiliuTUNInstallationMode"] = "local"
+        info["TidewayTUNInstallationMode"] = "local"
         info_path.write_bytes(plistlib.dumps(info))
         (app / "Contents/Resources/LocalInstallPreparation.json").write_text(
             json.dumps(
                 {
                     "release": release,
-                    "installedApp": version_root + "/Xiliu.app",
+                    "installedApp": version_root + "/Tideway.app",
                     "service": SERVICE,
-                    "installerFile": "Xiliu-local-install.pkg",
+                    "installerFile": "Tideway-local-install.pkg",
                     "requiresDeveloperCertificate": False,
                     "initialTUNApply": False,
                 },
@@ -446,7 +493,7 @@ def main() -> None:
         run("/usr/bin/codesign", "--verify", "--deep", "--strict", str(app))
 
     relative = {
-        "app": "Contents/MacOS/XiliuApp",
+        "app": "Contents/MacOS/TidewayApp",
         "coreworker": "Contents/Helpers/NativeCoreWorker",
         "agent": "Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent",
         "helper": "Contents/Library/LaunchServices/NativeTUNHelper",
@@ -456,14 +503,14 @@ def main() -> None:
     identities = {}
     for name, rel in relative.items():
         inspected = dict(identity(app / rel, args.signing_mode, args.expected_team))
-        inspected["path"] = "Xiliu.app/" + rel
+        inspected["path"] = "Tideway.app/" + rel
         identities[name] = inspected
 
     work = delivery / "installer-work"
     payload = work / "payload"
     stage_version = payload / "versions" / release
     stage_version.mkdir(parents=True)
-    clone_tree(app, stage_version / "Xiliu.app", symlinks=False)
+    clone_tree(app, stage_version / "Tideway.app", symlinks=False)
     management = stage_version / "Management"
     management.mkdir()
     for operation in ["disable", "enable", "finalize"]:
@@ -477,12 +524,12 @@ def main() -> None:
             "--install-location",
             "/",
             "--identifier",
-            f"local.xiliu.native.service.{operation}.{release}",
+            f"local.tideway.native.service.{operation}.{release}",
             "--version",
             "1",
             str(management / (operation + ".pkg")),
         )
-        clone_file(management / (operation + ".pkg"), delivery / ("Xiliu-local-service-" + operation + ".pkg"), preserve_stat=True)
+        clone_file(management / (operation + ".pkg"), delivery / ("Tideway-local-service-" + operation + ".pkg"), preserve_stat=True)
 
     daemon = stage_version / "Service" / (SERVICE + ".plist")
     daemon.parent.mkdir(parents=True)
@@ -537,7 +584,7 @@ def main() -> None:
         item["BundleHasStrictIdentifier"] = True
         item["BundleIsVersionChecked"] = True
     components.write_bytes(plistlib.dumps(definitions))
-    installer = delivery / "Xiliu-local-install.pkg"
+    installer = delivery / "Tideway-local-install.pkg"
     run(
         "/usr/bin/pkgbuild",
         "--root",
@@ -555,15 +602,15 @@ def main() -> None:
         "--compression",
         "latest",
         "--identifier",
-        f"local.xiliu.native.local-install.{release}",
+        f"local.tideway.native.local-install.{release}",
         "--version",
         "1",
         str(installer),
     )
-    with tempfile.TemporaryDirectory(prefix="xiliu-pkg-expand-") as expand_tmp:
+    with tempfile.TemporaryDirectory(prefix="tideway-pkg-expand-") as expand_tmp:
         expanded = Path(expand_tmp) / "expanded"
         run("/usr/sbin/pkgutil", "--expand-full", str(installer), str(expanded))
-        expanded_app = expanded / "Payload" / "versions" / release / "Xiliu.app"
+        expanded_app = expanded / "Payload" / "versions" / release / "Tideway.app"
         if not expanded_app.is_dir():
             raise RuntimeError(f"expanded installer missing expected app bundle: {expanded_app}")
     receipt = {
@@ -572,11 +619,11 @@ def main() -> None:
         "app": str(app),
         "identities": identities,
         "installer": pin(installer),
-        "managementPackages": {name: pin(delivery / ("Xiliu-local-service-" + name + ".pkg")) for name in ["disable", "enable", "finalize"]},
+        "managementPackages": {name: pin(delivery / ("Tideway-local-service-" + name + ".pkg")) for name in ["disable", "enable", "finalize"]},
         "manifest": pin(manifest_path),
         "daemonTemplate": pin(daemon),
         "installLocation": BASE,
-        "exactPaths": {"installationRoot": BASE, "versionRoot": version_root, "App": version_root + "/Xiliu.app", "stateRoot": BASE + "/State", "daemon": DAEMON, "service": SERVICE},
+        "exactPaths": {"installationRoot": BASE, "versionRoot": version_root, "App": version_root + "/Tideway.app", "stateRoot": BASE + "/State", "daemon": DAEMON, "service": SERVICE},
         "expanded": None,
         "expandedVerified": True,
         "pkgCompression": "latest-pbzx-min-macos-13.0",

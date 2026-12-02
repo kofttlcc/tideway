@@ -1,5 +1,5 @@
-#ifndef XILIU_PROCESS_IDENTITY_BRIDGE_H
-#define XILIU_PROCESS_IDENTITY_BRIDGE_H
+#ifndef TIDEWAY_PROCESS_IDENTITY_BRIDGE_H
+#define TIDEWAY_PROCESS_IDENTITY_BRIDGE_H
 #include <stdint.h>
 typedef struct XPProcessHandle XPProcessHandle;
 typedef struct {

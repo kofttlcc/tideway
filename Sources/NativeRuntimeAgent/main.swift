@@ -1,5 +1,5 @@
 import Foundation
-import XiliuNativeTransport
+import TidewayNativeTransport
 import Darwin
 
 @main enum NativeRuntimeMain {

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"local.xiliu/nativeworker/internal/parent"
+	"local.tideway/nativeworker/internal/parent"
 )
 
 func loopbackConfig(selectorDefault string) []byte {

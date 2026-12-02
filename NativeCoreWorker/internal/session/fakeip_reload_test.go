@@ -220,7 +220,7 @@ func TestEngineReloadPreservesFakeIPMappingsAndDiskPersistsAcrossEngines(t *test
 		t.Fatalf("expected addr3=198.18.1.3 without collision, got %v (addr1=%v addr2=%v)", addr3, addr1, addr2)
 	}
 
-	// Stop must flush state to <workingDir>/xiliu-fakeip-state.json (mode 0600) and retain mappings.
+	// Stop must flush state to <workingDir>/tideway-fakeip-state.json (mode 0600) and retain mappings.
 	if _, err := eng.Stop(ctx); err != nil {
 		t.Fatalf("Stop failed: %v", err)
 	}

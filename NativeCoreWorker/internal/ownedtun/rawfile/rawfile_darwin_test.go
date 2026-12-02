@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-	"local.xiliu/nativeworker/internal/ownedtun/stopfd"
+	"local.tideway/nativeworker/internal/ownedtun/stopfd"
 )
 
 type testBorrower struct {

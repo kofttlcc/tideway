@@ -48,8 +48,8 @@ package enum NativeLocalDaemonExchange {
     }
     package static func exchange(directory: Int32, stagedName: String, stagedFD: Int32, activeName: String, activeFD: Int32, expectedStaged: Anchor, expectedActive: Anchor) throws {
         // No absolute paths, .., slash, caller uid, or installation-root option.
-        guard activeName == "local.xiliu.native.tunhelper.plist",
-              stagedName.range(of: "^\\.xiliu-daemon-exchange-[0-9A-Fa-f-]{36}$", options: .regularExpression) != nil else { throw Failure(description: "fixed daemon names required") }
+        guard activeName == "local.tideway.native.tunhelper.plist",
+              stagedName.range(of: "^\\.tideway-daemon-exchange-[0-9A-Fa-f-]{36}$", options: .regularExpression) != nil else { throw Failure(description: "fixed daemon names required") }
         var dir = stat()
         guard fstat(directory, &dir) == 0, dir.st_mode & S_IFMT == S_IFDIR, dir.st_mode & 0o6022 == 0,
               dir.st_uid == expectedStaged.owner, dir.st_uid == expectedActive.owner,

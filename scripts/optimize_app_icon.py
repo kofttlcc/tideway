@@ -87,7 +87,7 @@ def render_png_at_size(src_png: Path, size: int, workdir: Path) -> bytes:
 
 
 def build_icns(src_png: Path, dst_icns: Path) -> int:
-    with tempfile.TemporaryDirectory(prefix="xiliu-icns-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="tideway-icns-") as tmp:
         workdir = Path(tmp)
         size_cache: dict[int, bytes] = {}
         body = bytearray()

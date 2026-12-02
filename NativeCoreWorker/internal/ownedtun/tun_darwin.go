@@ -17,8 +17,8 @@ import (
  "github.com/sagernet/sing-tun/gtcpip/header"
  "github.com/sagernet/sing/common/buf"
  "golang.org/x/sys/unix"
- "local.xiliu/nativeworker/internal/ownedtun/rawfile"
- "local.xiliu/nativeworker/internal/ownedtun/stopfd"
+ "local.tideway/nativeworker/internal/ownedtun/rawfile"
+ "local.tideway/nativeworker/internal/ownedtun/stopfd"
 )
 
 var _ tun.DarwinTUN=(*NativeTun)(nil)

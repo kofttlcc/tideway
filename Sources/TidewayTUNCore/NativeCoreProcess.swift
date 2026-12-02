@@ -233,7 +233,7 @@ package final class NativeCoreProcess: @unchecked Sendable {
                         let initial = error
                         do { try observed.revalidate() }
                         catch { if !running { throw await exitedFailure() }; throw error }
-                        guard case XiliuError.unavailable(let message) = initial,
+                        guard case TidewayError.unavailable(let message) = initial,
                               message == "observed process listener mismatch (POSIX 2, Mach 0)" else { throw initial }
                         try await Task.sleep(for: .milliseconds(25)); continue
                     }

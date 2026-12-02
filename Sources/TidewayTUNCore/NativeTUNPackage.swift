@@ -4,9 +4,9 @@ import Darwin
 import TidewayDaemonCore
 
 package struct NativeTUNPackage:Codable,Sendable {
-    package static let service="local.xiliu.native.tunhelper"
+    package static let service="local.tideway.native.tunhelper"
     package static let plist=service+".plist"
-    package static let appID="local.xiliu.app.native.development"
+    package static let appID="local.tideway.app.native.development"
     package var format=1
     package let coreSHA256:String,coreCDHash:String,agentSHA256:String,agentCDHash:String,agentIdentifier:String,helperSHA256:String,helperCDHash:String
     package init(
@@ -50,7 +50,7 @@ package struct NativeTUNPackage:Codable,Sendable {
     }
     private func authenticateWithPins(_ contents:URL)throws->(team:String,pins:[NativeCodePin]) {
         let team=try Self.team(contents.deletingLastPathComponent(),identifier:Self.appID)
-        let members=[("Helpers/NativeCoreWorker","local.xiliu.native.coreworker",coreSHA256,coreCDHash),("XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent",agentIdentifier,agentSHA256,agentCDHash),("Library/LaunchServices/NativeTUNHelper",Self.service,helperSHA256,helperCDHash)]
+        let members=[("Helpers/NativeCoreWorker","local.tideway.native.coreworker",coreSHA256,coreCDHash),("XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent",agentIdentifier,agentSHA256,agentCDHash),("Library/LaunchServices/NativeTUNHelper",Self.service,helperSHA256,helperCDHash)]
         var pins:[NativeCodePin]=[]
         for (name,id,sha,cd) in members {let path=contents.appendingPathComponent(name);_ = try Self.team(path,identifier:id,expectedTeam:team);let pin=try NativeCodePin.inspect(path,expectedSHA256:sha);guard pin.cdhash==cd else{throw NativeRuntimeFailure("tunComponentChanged","TUN 元件 CDHash 不符")};pins.append(pin)}
         return (team,pins)
@@ -67,7 +67,7 @@ package struct NativeTUNPackage:Codable,Sendable {
         let base=URL(fileURLWithPath:"/Library/Application Support")
         _ = try NativeFiles.directory(base)
         var result=base
-        for part in ["Xiliu","NativeTUN"] {
+        for part in ["Tideway","NativeTUN"] {
             result.appendPathComponent(part)
             if mkdir(result.path,0o700) != 0 && errno != EEXIST{throw NativeRuntimeFailure("rootStateUnavailable","root 狀態目錄建立失敗")}
             var value=stat();guard lstat(result.path,&value)==0,value.st_mode&S_IFMT==S_IFDIR,value.st_uid==0,value.st_mode&0o077==0 else{throw NativeRuntimeFailure("rootStateUnsafe","root 狀態目錄存在但身分／權限不符；不覆寫")}
@@ -96,7 +96,7 @@ package struct NativeTUNPackage:Codable,Sendable {
             }
             return try NativeLocalInstallation.inspectComponent(
                 contents.appendingPathComponent("Helpers/NativeCoreWorker"),
-                identifier: "local.xiliu.native.coreworker",
+                identifier: "local.tideway.native.coreworker",
                 sha256: coreSHA256,
                 cdhash: coreCDHash
             )

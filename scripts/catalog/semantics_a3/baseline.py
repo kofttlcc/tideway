@@ -13,7 +13,7 @@ def main():
     for path in [OUT,EVIDENCE,BUILD]:path.mkdir(parents=True,exist_ok=True)
     protected=['AGENTS.md','docs/plans/2026-09-10-macos代理App開發計劃.md','Vendor/product-core.json',
       'Vendor/patches/sing-box-v1.14.0-libproc-owner.patch','Vendor/patches/sing-v0.9.0-beta.4-udp-source.patch',
-      'Vendor/xiliu-core-1.14.0-process-owner.1/sing-box']
+      'Vendor/tideway-core-1.14.0-process-owner.1/sing-box']
     backups=[]
     for path in [A2/'M-follow-up-refined.json',ROOT/'docs/evidence/v3-s0-a2/manifest.json',ROOT/'docs/evidence/v3-s2-catalog-1/manifest.json',ROOT/'docs/plans/2026-09-10-macos代理App開發計劃.md']:
         destination=BUILD/'baseline-backup'/path.relative_to(ROOT);destination.parent.mkdir(parents=True,exist_ok=True)

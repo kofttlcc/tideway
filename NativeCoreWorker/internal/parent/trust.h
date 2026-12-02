@@ -1,10 +1,10 @@
-#ifndef XILIU_NATIVE_PARENT_TRUST_H
-#define XILIU_NATIVE_PARENT_TRUST_H
+#ifndef TIDEWAY_NATIVE_PARENT_TRUST_H
+#define TIDEWAY_NATIVE_PARENT_TRUST_H
 #include <stdint.h>
-char *xiliu_parent_proof(int fd, const char *worker, const char *team, int *error);
-char *xiliu_broker_self(int *error);
-char *xiliu_broker_resource(int fd, int *error);
-int xiliu_broker_verify_utun_fast(
+char *tideway_parent_proof(int fd, const char *worker, const char *team, int *error);
+char *tideway_broker_self(int *error);
+char *tideway_broker_resource(int fd, int *error);
+int tideway_broker_verify_utun_fast(
     int fd,
     uint64_t expected_dev,
     uint64_t expected_ino,
@@ -13,7 +13,7 @@ int xiliu_broker_verify_utun_fast(
     uint32_t expected_control_id,
     uint32_t expected_unit
 );
-int xiliu_parent_peer_matches(
+int tideway_parent_peer_matches(
     int fd,
     int expected_pid,
     uint32_t expected_uid,
@@ -23,5 +23,5 @@ int xiliu_parent_peer_matches(
     const char *expected_boot_id,
     int require_ppid
 );
-void xiliu_parent_free(void *value);
+void tideway_parent_free(void *value);
 #endif

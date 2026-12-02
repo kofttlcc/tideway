@@ -1,7 +1,7 @@
 //go:build darwin && cgo
 
 #include "native_darwin.h"
-typedef struct { int udp, ipv6, destination; uint16_t local_port, remote_port; unsigned char local[16], remote[16]; uint64_t budget_ns; uint32_t principal_uid; int root_authorized; } xiliu_socket_query;
+typedef struct { int udp, ipv6, destination; uint16_t local_port, remote_port; unsigned char local[16], remote[16]; uint64_t budget_ns; uint32_t principal_uid; int root_authorized; } tideway_socket_query;
 #include <libproc.h>
 #include <sys/proc_info.h>
 #include <sys/proc.h>
@@ -29,7 +29,7 @@ static int inventory(pid_t *pids,uid_t uid) {
     for(int i=0;i<count;i++)if(pids[i]<=0 || (i && pids[i]==pids[i-1]))return -1;
     return count;
 }
-static const struct in_sockinfo *match(const struct socket_info *s,const xiliu_socket_query *q) {
+static const struct in_sockinfo *match(const struct socket_info *s,const tideway_socket_query *q) {
     const struct in_sockinfo *ip;
     // Allow AF_INET6 dual-stack sockets (IPV6_V6ONLY=0) for IPv4 queries; insi_vflag confirms active IPv4 tuple.
     if(q->ipv6 ? (s->soi_family!=AF_INET6) : (s->soi_family!=AF_INET && s->soi_family!=AF_INET6))return NULL;
@@ -67,7 +67,7 @@ static int scan_pid(
     pid_t pid,
     uid_t current,
     uint64_t deadline,
-    const xiliu_socket_query *query,
+    const tideway_socket_query *query,
     struct proc_fdinfo **fds_ptr,
     int *fds_cap,
     unsigned *total,
@@ -145,7 +145,7 @@ static int scan_pid(
     }
     return 0;
 }
-static int find_owner(const xiliu_socket_query *query, XP2Owner *owner) {
+static int find_owner(const tideway_socket_query *query, XP2Owner *owner) {
     char *path=owner->path;
     // Unprivileged UI-origin traffic only. Root / cross-user coverage needs a separate policy.
     if(!query || !owner || !query->local_port)return -EINVAL;
@@ -199,7 +199,7 @@ static int find_owner(const xiliu_socket_query *query, XP2Owner *owner) {
     free(fds);free(pids);free(after);return result;
 }
 
-static int parse_socket_query(int protocol,const char *source,int sport,const char *destination,int dport,uint64_t budget_ns,uint32_t principal_uid,int root_authorized,xiliu_socket_query *query) {
+static int parse_socket_query(int protocol,const char *source,int sport,const char *destination,int dport,uint64_t budget_ns,uint32_t principal_uid,int root_authorized,tideway_socket_query *query) {
     if(!query || !source || !destination || sport<=0 || sport>65535 || dport<=0 || dport>65535 || (protocol!=6 && protocol!=17))return EINVAL;
     memset(query,0,sizeof(*query));query->udp=protocol==17;query->destination=1;
     query->principal_uid=principal_uid;query->root_authorized=root_authorized;query->local_port=(uint16_t)sport;query->remote_port=(uint16_t)dport;query->budget_ns=budget_ns;
@@ -497,7 +497,7 @@ int xp3_verify_socket_owner_cached(
     if (out_path_cache_hit) *out_path_cache_hit = 0;
     if (!owner || pid <= 0 || fd < 0 || !socket_object || !socket_generation) return EINVAL;
     memset(owner, 0, sizeof(*owner));
-    xiliu_socket_query query = {0};
+    tideway_socket_query query = {0};
     int perr = parse_socket_query(protocol, source, sport, destination, dport, budget_ns, principal_uid, root_authorized, &query);
     if (perr != 0) return perr;
     uid_t current = query.principal_uid;
@@ -563,7 +563,7 @@ int xp3_verify_pid_socket_owner(
     if (out_path_cache_hit) *out_path_cache_hit = 0;
     if (!owner || candidate_pid <= 0) return EINVAL;
     memset(owner, 0, sizeof(*owner));
-    xiliu_socket_query query = {0};
+    tideway_socket_query query = {0};
     int perr = parse_socket_query(protocol, source, sport, destination, dport, budget_ns, principal_uid, root_authorized, &query);
     if (perr != 0) return perr;
     uid_t current = query.principal_uid;
@@ -695,7 +695,7 @@ int xp3_verify_pid_socket_owner(
 // Private direct-Go adapter. This does not authenticate a process or expand root permissions.
 int xp3_connection_owner(int protocol,const char *source,int sport,const char *destination,int dport,uint64_t budget_ns,uint32_t principal_uid,int root_authorized,XP2Owner *owner) {
     if(!owner)return EINVAL;
-    memset(owner,0,sizeof(*owner)); xiliu_socket_query query={0};
+    memset(owner,0,sizeof(*owner)); tideway_socket_query query={0};
     int perr=parse_socket_query(protocol,source,sport,destination,dport,budget_ns,principal_uid,root_authorized,&query);
     if(perr!=0)return perr;
     int result=find_owner(&query,owner);return result==1?0:(result<0?-result:ENOENT);

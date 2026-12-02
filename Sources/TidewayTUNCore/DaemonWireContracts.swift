@@ -62,7 +62,7 @@ package struct NativeRuntimeManifest: Codable, Sendable, Equatable {
     package static func load(contents: URL) throws -> Self {
         let result = try NativeWire.decode(Self.self, Data(contentsOf: contents.appendingPathComponent("Resources/NativeRuntime.json")))
         let sha = "^[0-9a-f]{64}$"
-        guard result.serviceName.hasPrefix("local.xiliu.native.runtime."),
+        guard result.serviceName.hasPrefix("local.tideway.native.runtime."),
               result.adapterVersion == "native-executable-1",
               result.coreVersion.hasPrefix("1.14."),
               result.coreOriginalSHA256.range(of: sha, options: .regularExpression) != nil,

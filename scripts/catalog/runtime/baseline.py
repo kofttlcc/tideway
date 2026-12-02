@@ -14,7 +14,7 @@ def main():
     assert counts==expected
     protected=['AGENTS.md','docs/plans/2026-09-10-macos代理App開發計劃.md','Vendor/product-core.json',
       'Vendor/patches/sing-box-v1.14.0-libproc-owner.patch','Vendor/patches/sing-v0.9.0-beta.4-udp-source.patch',
-      'Vendor/xiliu-core-1.14.0-process-owner.1/sing-box']
+      'Vendor/tideway-core-1.14.0-process-owner.1/sing-box']
     for scope in ['scripts/catalog/runtime','Vendor/candidates/sing-box-1.14.2/runtime/s2-catalog-1','docs/evidence/v3-s2-catalog-1','.build/v3-s2-catalog-1']:
         (ROOT/scope).mkdir(parents=True,exist_ok=True)
     save(EVIDENCE/'baseline.json',{'as_of':now(),'package':'S2-CATALOG-1','inputs':inputs,'counts':counts,'own_scopes':

@@ -25,7 +25,7 @@ import (
 	"github.com/sagernet/sing-box/common/process"
 	"github.com/sagernet/sing-tun"
 	"golang.org/x/sys/unix"
-	"local.xiliu/nativeworker/internal/parent"
+	"local.tideway/nativeworker/internal/parent"
 )
 
 func testPlatformIdentity() Identity {
@@ -544,11 +544,11 @@ func dialDualStackIPv6ToIPv4(t *testing.T, sockType int, dstIP [4]byte, dstPort 
 }
 
 func TestDarwinHostHelperChildSockets(t *testing.T) {
-	if os.Getenv("XILIU_TEST_CHILD_OWNER") != "1" {
+	if os.Getenv("TIDEWAY_TEST_CHILD_OWNER") != "1" {
 		return
 	}
-	tcpPort, _ := strconv.Atoi(os.Getenv("XILIU_TEST_TCP_PORT"))
-	udpPort, _ := strconv.Atoi(os.Getenv("XILIU_TEST_UDP_PORT"))
+	tcpPort, _ := strconv.Atoi(os.Getenv("TIDEWAY_TEST_TCP_PORT"))
+	udpPort, _ := strconv.Atoi(os.Getenv("TIDEWAY_TEST_UDP_PORT"))
 	ip4 := [4]byte{127, 0, 0, 1}
 
 	tcpFD, tcpLPort := dialDualStackIPv6ToIPv4(t, unix.SOCK_STREAM, ip4, tcpPort, true)
@@ -637,9 +637,9 @@ func TestDarwinHostFindConnectionOwnerExternalDualStackHalfClosedAndListenReject
 	// Spawn an external child process that holds dual-stack AF_INET6 sockets communicating over IPv4.
 	cmd := exec.Command(os.Args[0], "-test.run=^TestDarwinHostHelperChildSockets$")
 	cmd.Env = append(os.Environ(),
-		"XILIU_TEST_CHILD_OWNER=1",
-		fmt.Sprintf("XILIU_TEST_TCP_PORT=%d", tcpDstPort),
-		fmt.Sprintf("XILIU_TEST_UDP_PORT=%d", udpDstPort),
+		"TIDEWAY_TEST_CHILD_OWNER=1",
+		fmt.Sprintf("TIDEWAY_TEST_TCP_PORT=%d", tcpDstPort),
+		fmt.Sprintf("TIDEWAY_TEST_UDP_PORT=%d", udpDstPort),
 	)
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
@@ -1053,7 +1053,7 @@ func TestDarwinHostFindConnectionOwnerIPv6SYN_SENTIPv4MappedHighFDsAndBurst(t *t
 	}
 }
 
-const burstHelperEnv = "XILIU_PLATFORM_BURST_HELPER"
+const burstHelperEnv = "TIDEWAY_PLATFORM_BURST_HELPER"
 
 func TestDarwinHostHelperBurstSockets(t *testing.T) {
 	if os.Getenv(burstHelperEnv) != "1" {

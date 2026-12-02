@@ -9,7 +9,7 @@ import (
 )
 
 // CoreCommit, BuildRevision, BuildTimestamp, and SourceKind can be overridden at
-// link time via -ldflags "-X local.xiliu/nativeworker/internal/platform.<Var>=...".
+// link time via -ldflags "-X local.tideway/nativeworker/internal/platform.<Var>=...".
 var (
 	CoreCommit     = ""
 	BuildRevision  = ""

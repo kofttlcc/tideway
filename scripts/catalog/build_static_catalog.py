@@ -5,7 +5,7 @@ Reads s2-catalog-2 metadata, JSON Schema, and static form policies offline,
 then generates deterministic static catalog resources with zero hardcoded
 element-count locks and zero machine-local paths into both:
   - Resources/Catalog/
-  - Sources/XiliuNativeUI/Resources/Catalog/
+  - Sources/TidewayNativeUI/Resources/Catalog/
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ DEFAULT_REFERENCE_POLICY = REPO_ROOT / "scripts/native-forms/reference-location-
 DEFAULT_RESOURCE_POLICY = REPO_ROOT / "scripts/native-forms/resource-location-policy.json"
 DEFAULT_OUTPUT_DIRS = [
     REPO_ROOT / "Resources/Catalog",
-    REPO_ROOT / "Sources/XiliuNativeUI/Resources/Catalog",
+    REPO_ROOT / "Sources/TidewayNativeUI/Resources/Catalog",
 ]
 
 
@@ -485,7 +485,7 @@ def assert_clean_outputs(payloads: dict[str, bytes]) -> None:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Generate offline static catalog files for XiliuNativeUI.")
+    parser = argparse.ArgumentParser(description="Generate offline static catalog files for TidewayNativeUI.")
     parser.add_argument("--bundle", type=Path, default=DEFAULT_BUNDLE, help="Path to s2-catalog-2 directory")
     parser.add_argument("--core-version", type=str, default=None, help="Override sing-box core version (e.g. 1.14.2)")
     parser.add_argument("--shape-policy", type=Path, default=DEFAULT_SHAPE_POLICY, help="Optional source-shape-policy.json path")

@@ -23,6 +23,7 @@
 - 2026-10-17 使用者明確批准主方案7.1e第11點：在新 `.build/full-v3-recovery-admission-1/staging` 實作版本恢復五種操作的持久化 admitted／明確 not-admitted 決策、固定原請求保存與恢復 consumer，並新增所需的獨立 archive format-3／source-role及checkpoint format-2。此為指定來源控制／回執契約例外；舊格式、原責任與限額保持，原integration-2／A／B5／根目錄不覆寫。仍不編譯、測試、啟動、下載、簽署、安裝、變更系統網路、XPC方法簽名、DB schema或操作私鑰，不涵蓋真正Agent-loss／helper crash／重開機恢復；具體範圍與完成條件沿主方案及README。
 
 - 2026-10-17 使用者明確批准主方案7.1e第12點Tor生命週期與受控caller隔離來源包：僅於新`.build/full-v3-tor-lifecycle-1/staging`新增managed bine控制／程序責任及Tor專用bridge／relay API，接原outbound，保留部分啟動owner、唯一Wait、首次錯誤、檔案／reader／sender／雙copy的實得收尾與資料。此為本點限定的Go API及caller語義例外；舊API路徑保持，原Tor入場拒絕不解除。仍不編譯、parser、formatter、測試、執行、下載、簽署、安裝、改系統網路、DB schema、碰私鑰、刪既有檔案或合入root App；原STOP／HOLD及真正Agent-loss、Tor完整效果契約等未完成項保持。
+- 2026-12-01（WP-01 ~ WP-14 v21 升級與品牌統一）：全專案英文品牌正式由 `Xiliu` 統一更名為 `Tideway`（中文顯示名稱維持「汐流」），Swift 套件／目錄／目標改為 `TidewayApp`、`TidewayCore`、`TidewayDaemonCore`、`TidewayTUNCore`、`TidewayNativeDocument`、`TidewayNativeTransport`、`TidewayNativeUI`、`TidewayNativeValidation`、`TidewayTestSupport`，Go 模組為 `local.tideway/nativeworker`，Bundle ID 與服務前綴統一為 `local.tideway.*`，PF Anchor 為 `com.apple/tideway.tun`，安裝目錄為 `/Library/Application Support/TidewayLocal`、`~/Library/Application Support/TidewayNativeEditor`，並以 `LegacyXiliuMigration.swift` 與 `preinstall` 隔離墊片維持舊版無損就地遷移。既有歷史日期條目保留原紀錄不覆寫。
 
 ## 規劃文件
 - 主方案：`docs/plans/2026-09-10-macos代理App開發計劃.md`。規劃修訂沿用此檔，先讀取現況並保護使用者及並行修改。

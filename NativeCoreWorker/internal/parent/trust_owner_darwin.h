@@ -23,7 +23,7 @@ static uint64_t trustAuxiliaryToken=0;
 static int trustAuxiliaryFirstCloseError=0;
 
 
-int xiliu_parent_auxiliary_error(void) {
+int tideway_parent_auxiliary_error(void) {
  pthread_mutex_lock(&trustAuxiliaryLock);
  int error=trustAuxiliaryFirstCloseError;
  pthread_mutex_unlock(&trustAuxiliaryLock);

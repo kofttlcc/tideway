@@ -12,10 +12,10 @@ public indirect enum PreferenceValue: Codable, Equatable, Sendable {
         case let n as NSNumber:
             if CFGetTypeID(n) == CFBooleanGetTypeID() { self = .boolean(n.boolValue) }
             else if CFNumberIsFloatType(unsafeBitCast(n, to: CFNumber.self)) {
-                guard n.doubleValue.isFinite else { throw XiliuError.invalid("nonfinite preference") }
+                guard n.doubleValue.isFinite else { throw TidewayError.invalid("nonfinite preference") }
                 self = .real(n.doubleValue)
             } else {
-                guard n.decimalValue <= Decimal(Int64.max), n.decimalValue >= Decimal(Int64.min) else { throw XiliuError.invalid("preference integer range") }
+                guard n.decimalValue <= Decimal(Int64.max), n.decimalValue >= Decimal(Int64.min) else { throw TidewayError.invalid("preference integer range") }
                 self = .integer(n.int64Value)
             }
         case let s as String: self = .string(s)
@@ -23,7 +23,7 @@ public indirect enum PreferenceValue: Codable, Equatable, Sendable {
         case let d as Date: self = .date(d)
         case let a as [Any]: self = .array(try a.map(Self.init))
         case let d as [String:Any]: self = .dictionary(try d.mapValues(Self.init))
-        default: throw XiliuError.invalid("unsupported preference type")
+        default: throw TidewayError.invalid("unsupported preference type")
         }
     }
     public var propertyList: Any {

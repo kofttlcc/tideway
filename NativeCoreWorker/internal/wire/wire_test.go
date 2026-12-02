@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-	"local.xiliu/nativeworker/internal/parent"
-	"local.xiliu/nativeworker/internal/platform"
+	"local.tideway/nativeworker/internal/parent"
+	"local.tideway/nativeworker/internal/platform"
 )
 
 func socketPairUnixConns(t *testing.T) (*net.UnixConn, *net.UnixConn) {
