@@ -395,9 +395,16 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
     @Published private(set) var managedSubscriptions: [TidewayManagedSubscription] = []
     @Published private(set) var policyGroupFilterRules: [String: TidewayPolicyGroupFilterRule] = [:]
     @Published private(set) var pinnedFallbackGroups: [String: String] = [:]
+    static let defaultFindProcessPreferenceKey = "tideway.defaultFindProcessForNewProfiles"
+
     @Published var showSpeedInMenuBar: Bool {
         didSet {
             connectivityDefaults.set(showSpeedInMenuBar, forKey: "tideway.showSpeedInMenuBar")
+        }
+    }
+    @Published var defaultFindProcessForNewProfiles: Bool {
+        didSet {
+            connectivityDefaults.set(defaultFindProcessForNewProfiles, forKey: Self.defaultFindProcessPreferenceKey)
         }
     }
     @Published var nodeTestResults: [String: NativeNodeConnectivityResult] = [:]
@@ -545,6 +552,10 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
         self.connectivityDefaults = connectivityDefaults
         let savedSpeedInMenuBar = connectivityDefaults.object(forKey: "tideway.showSpeedInMenuBar") as? Bool
         self._showSpeedInMenuBar = Published(initialValue: savedSpeedInMenuBar ?? true)
+        let savedDefaultFindProcess: Bool = connectivityDefaults.object(forKey: Self.defaultFindProcessPreferenceKey) == nil
+            ? true
+            : connectivityDefaults.bool(forKey: Self.defaultFindProcessPreferenceKey)
+        self._defaultFindProcessForNewProfiles = Published(initialValue: savedDefaultFindProcess)
         self._connectivitySettings = Published(initialValue: TidewayNodeTestSettings.load(from: connectivityDefaults))
         self.lastObservedDocumentID = workspace.activeDocument?.id
         self.wasEngineRunningForConnectivity = (workspace.runtime.receipt?.worker?.alive ?? workspace.runtime.receipt?.currentWorker?.alive) == true
@@ -866,10 +877,16 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
         let rootObj = rootData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let isCompletelyEmpty = rootObj?.isEmpty == true
         if isCompletelyEmpty || !current.hasAPIService || current.policyGroups.isEmpty {
-            try await TidewayCSTModel.ensureBaseScaffolding(workspace.editor)
+            try await TidewayCSTModel.ensureBaseScaffolding(
+                workspace.editor,
+                defaultFindProcess: defaultFindProcessForNewProfiles
+            )
             _ = snapshot
             refreshProjection()
-        } else if try await TidewayCSTModel.ensureDefaultFindProcessIfMissing(workspace.editor) {
+        } else if try await TidewayCSTModel.ensureDefaultFindProcessIfMissing(
+            workspace.editor,
+            preferredDefault: defaultFindProcessForNewProfiles
+        ) {
             refreshProjection()
         }
     }
@@ -1214,7 +1231,10 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
                 _ = try? await workspace.runtime.toolConnection()
             }
 
-            if try await TidewayCSTModel.ensureDefaultFindProcessIfMissing(workspace.editor) {
+            if try await TidewayCSTModel.ensureDefaultFindProcessIfMissing(
+                workspace.editor,
+                preferredDefault: defaultFindProcessForNewProfiles
+            ) {
                 refreshProjection()
             }
 
@@ -1465,7 +1485,10 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
                 )
                 mutated = true
             }
-            if try await TidewayCSTModel.ensureDefaultFindProcessIfMissing(workspace.editor) {
+            if try await TidewayCSTModel.ensureDefaultFindProcessIfMissing(
+                workspace.editor,
+                preferredDefault: defaultFindProcessForNewProfiles
+            ) {
                 mutated = true
             }
             if mutated {
@@ -1665,13 +1688,15 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
         }
     }
 
-    func setFindProcess(_ enabled: Bool) async {
+    func setFindProcess(_ enabled: Bool, applyToRunningCore: Bool = false) async {
         let preEditCommittedID = !workspace.hasUnsavedState ? workspace.editor.dataSavedVersionID : nil
         do {
             try await TidewayCSTModel.setFindProcess(workspace.editor, enabled: enabled)
             refreshProjection()
-            let committed = await syncAndReload(applyToRunningCore: false, rollbackRevisionIDOnFailure: preEditCommittedID)
-            if !committed, preEditCommittedID != nil, workspace.editor.hasUnsavedWorkspaceState {
+            let committed = await syncAndReload(applyToRunningCore: applyToRunningCore, rollbackRevisionIDOnFailure: preEditCommittedID)
+            if committed {
+                defaultFindProcessForNewProfiles = enabled
+            } else if preEditCommittedID != nil, workspace.editor.hasUnsavedWorkspaceState {
                 try? await workspace.editor.discardDraft()
                 refreshProjection()
             }
@@ -1719,7 +1744,10 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
                 strictRoute: strictRoute,
                 routeExcludeAddress: routeExcludeAddress
             )
-            _ = try await TidewayCSTModel.ensureDefaultFindProcessIfMissing(workspace.editor)
+            _ = try await TidewayCSTModel.ensureDefaultFindProcessIfMissing(
+                workspace.editor,
+                preferredDefault: defaultFindProcessForNewProfiles
+            )
             refreshProjection()
 
             if enabled && NativeAppRuntime.available {

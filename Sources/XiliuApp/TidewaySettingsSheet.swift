@@ -62,6 +62,29 @@ struct TidewaySettingsSheet: View {
 
             Divider()
 
+            Toggle(isOn: Binding(
+                get: { tideway.projection.networkDNS.findProcess },
+                set: { newValue in
+                    guard newValue != tideway.projection.networkDNS.findProcess else { return }
+                    Task {
+                        await tideway.setFindProcess(newValue, applyToRunningCore: tideway.isEngineRunning)
+                    }
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("連線來源程序辨識")
+                        .font(.subheadline.weight(.medium))
+                    Text("辨識每條連線所屬應用程式以供「即時連線」與「流量統計」顯示。未設定程序分流規則時自動使用低開銷快速觀測路徑；存在程序分流規則時自動切換為嚴格防冒用驗證模式。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .toggleStyle(.switch)
+            .disabled(tideway.isSyncing)
+            .accessibilityIdentifier("tideway-settings-find-process-toggle")
+
+            Divider()
+
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {

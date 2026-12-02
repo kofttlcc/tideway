@@ -186,7 +186,10 @@ struct NativeDataRestoreMapping: Codable, Sendable {
         let canSaveBackfillFindProcess = model.canAutoSaveBackfillAfterReopen
         if canBackfillFindProcess {
             do {
-                if try await TidewayCSTModel.ensureDefaultFindProcessIfMissing(model) {
+                if try await TidewayCSTModel.ensureDefaultFindProcessIfMissing(
+                    model,
+                    preferredDefault: tideway.defaultFindProcessForNewProfiles
+                ) {
                     if canSaveBackfillFindProcess {
                         try await save()
                     }
@@ -225,7 +228,10 @@ struct NativeDataRestoreMapping: Codable, Sendable {
             try await validator.reopen(workspace:destination)
             if !validator.hasUnsavedWorkspaceState {
                 do {
-                    if try await TidewayCSTModel.ensureDefaultFindProcessIfMissing(validator) {
+                    if try await TidewayCSTModel.ensureDefaultFindProcessIfMissing(
+                        validator,
+                        preferredDefault: tideway.defaultFindProcessForNewProfiles
+                    ) {
                         try await validator.save()
                     }
                 } catch {
@@ -319,7 +325,10 @@ struct NativeDataRestoreMapping: Codable, Sendable {
         let bytes=try NativeDataFileIO.read(source)
         try await createDocument(bytes:bytes,name:source.deletingPathExtension().lastPathComponent,origin:source.path,workDirectory:source.deletingLastPathComponent())
         do {
-            if try await TidewayCSTModel.ensureDefaultFindProcessIfMissing(editor) {
+            if try await TidewayCSTModel.ensureDefaultFindProcessIfMissing(
+                editor,
+                preferredDefault: tideway.defaultFindProcessForNewProfiles
+            ) {
                 tideway.refreshProjection()
             }
         } catch {

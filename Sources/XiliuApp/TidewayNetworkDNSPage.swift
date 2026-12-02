@@ -335,9 +335,9 @@ struct TidewayNetworkDNSPage: View {
 
                 Toggle(isOn: $findProcessEnabled) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("應用程式與程序識別 (find_process)")
+                        Text("連線來源程序辨識 (find_process)")
                             .font(.subheadline.weight(.medium))
-                        Text("啟用後核心會查詢本機連線所屬應用程式，支援 PROCESS-NAME 分流與連線明細歸屬（受 macOS 同 UID 邊界限制，不含 UID 0 系統常駐程序）")
+                        Text("辨識每條連線所屬應用程式以供「即時連線」與「流量統計」顯示。未設定程序分流規則時自動使用低開銷快速觀測路徑；存在程序分流規則時自動切換為嚴格防冒用驗證模式（受 macOS 同 UID 邊界限制，不含 UID 0 系統常駐程序）")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }

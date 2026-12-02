@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -60,9 +61,10 @@ type DarwinHost struct {
 	manager       adapter.NetworkManager
 	wifi          *DarwinStream
 	wifiDone      chan struct{}
-	ownerProofs []SelfOwnerProof
-	backend     DarwinReadBackend
-	effects     *EffectBroker
+	ownerProofs     []SelfOwnerProof
+	ownerLookupMode atomic.Uint32
+	backend         DarwinReadBackend
+	effects         *EffectBroker
 }
 
 func NewDarwinHost(id Identity) *DarwinHost {
@@ -71,6 +73,18 @@ func NewDarwinHost(id Identity) *DarwinHost {
 func newDarwinHost(id Identity, backend DarwinReadBackend) *DarwinHost {
 	return &DarwinHost{id: id, backend: backend, ledger: NewLedger(id), effects: &EffectBroker{Identity: id, raw: rawDarwinConstructor, producers: productionEffects(id, "", nil)}}
 }
+func (h *DarwinHost) SetOwnerLookupMode(mode OwnerLookupMode) {
+	if h == nil {
+		return
+	}
+	h.ownerLookupMode.Store(uint32(mode))
+}
+func (h *DarwinHost) OwnerLookupMode() OwnerLookupMode {
+	if h == nil {
+		return OwnerLookupStrict
+	}
+	return OwnerLookupMode(h.ownerLookupMode.Load())
+}
 func (h *DarwinHost) ResourceLedger() *Ledger { return h.ledger }
 func (h *DarwinHost) BindGate(g *Gate) {
 	h.mu.Lock()
@@ -78,12 +92,38 @@ func (h *DarwinHost) BindGate(g *Gate) {
 	h.effects.markDirty = func(code string) { g.MarkDirty(code); g.CloseAdmission() }
 	h.mu.Unlock()
 }
+
+var (
+	uidNameCacheMu sync.RWMutex
+	uidNameCache   = make(map[uint32]string, 16)
+)
+
 func lookupUIDName(uid uint32) (string, error) {
 	u, e := user.LookupId(strconv.FormatUint(uint64(uid), 10))
 	if e != nil {
 		return "", e
 	}
 	return u.Username, nil
+}
+func lookupUIDNameCached(uid uint32) (string, error) {
+	uidNameCacheMu.RLock()
+	if name, ok := uidNameCache[uid]; ok {
+		uidNameCacheMu.RUnlock()
+		return name, nil
+	}
+	uidNameCacheMu.RUnlock()
+
+	name, err := lookupUIDName(uid)
+	if err != nil {
+		return "", err
+	}
+	uidNameCacheMu.Lock()
+	if len(uidNameCache) >= 128 {
+		clear(uidNameCache)
+	}
+	uidNameCache[uid] = name
+	uidNameCacheMu.Unlock()
+	return name, nil
 }
 func selfUser() (*adapter.PlatformUser, error) {
 	name, e := lookupUIDName(uint32(os.Getuid()))

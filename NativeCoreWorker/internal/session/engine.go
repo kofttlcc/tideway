@@ -68,6 +68,7 @@ type Status struct {
 	BoxCloses                uint64            `json:"boxCloses"`
 	Dirty                    bool              `json:"dirty"`
 	FirstError               string            `json:"firstError,omitempty"`
+	OwnerLookupMode          string            `json:"ownerLookupMode,omitempty"`
 	Stop                     *StopReceipt      `json:"stop,omitempty"`
 	Platform                 *platform.Receipt `json:"platform,omitempty"`
 }
@@ -81,6 +82,7 @@ type activeRun struct {
 	core         *box.Box
 	closeCore    func() error
 	plat         *platform.Platform
+	host         *platform.DarwinHost
 	cancel       context.CancelFunc
 
 	closeOnce sync.Once
@@ -422,6 +424,11 @@ func (e *Engine) startLocked(ctx context.Context, raw []byte, workingDir string,
 		return failBeforeRun(fmt.Errorf("%w: %v", ErrInvalidConfig, err), false)
 	}
 	normalizeRuntimeOptions(&opts, hasTUNFD)
+	if configUsesProcessMatchingRules(&opts) {
+		host.SetOwnerLookupMode(platform.OwnerLookupStrict)
+	} else {
+		host.SetOwnerLookupMode(platform.OwnerLookupFastObservation)
+	}
 	instance, err := box.New(box.Options{
 		Options: opts,
 		Context: ctxCore,
@@ -455,6 +462,7 @@ func (e *Engine) startLocked(ctx context.Context, raw []byte, workingDir string,
 		ctx:          ctxCore,
 		core:         instance,
 		plat:         p,
+		host:         host,
 		cancel:       cancel,
 		stopping:     make(chan struct{}),
 		done:         make(chan struct{}),
@@ -506,6 +514,26 @@ func (e *Engine) startLocked(ctx context.Context, raw []byte, workingDir string,
 		}
 		e.mu.Unlock()
 		return combined
+	}
+
+	if opts.Route != nil && len(opts.Route.RuleSet) > 0 && instance.Router() != nil {
+		for i := range opts.Route.RuleSet {
+			for _, tag := range opts.Route.RuleSet[i].Tag {
+				rs, ok := instance.Router().RuleSet(tag)
+				if !ok || rs == nil {
+					continue
+				}
+				if rs.Metadata().ContainsProcessRule {
+					host.SetOwnerLookupMode(platform.OwnerLookupStrict)
+				} else {
+					rs.RegisterCallback(func(updated adapter.RuleSet) {
+						if updated != nil && updated.Metadata().ContainsProcessRule {
+							host.SetOwnerLookupMode(platform.OwnerLookupStrict)
+						}
+					})
+				}
+			}
+		}
 	}
 
 	e.mu.Lock()
@@ -713,6 +741,9 @@ func (e *Engine) Status() Status {
 		st.HasTUNFD = run.hasTUNFD
 		st.WorkingDir = run.workingDir
 		st.SourceDigest = run.sourceDigest
+		if run.host != nil {
+			st.OwnerLookupMode = run.host.OwnerLookupMode().String()
+		}
 		if run.plat != nil {
 			r := run.plat.Receipt()
 			st.Platform = &r
@@ -873,4 +904,83 @@ func stripAAAAFromFakeIPDNSRules(rules []option.DNSRule, fakeIPTags map[string]s
 		}
 	}
 	return kept
+}
+
+func configUsesProcessMatchingRules(opts *option.Options) bool {
+	if opts == nil {
+		return false
+	}
+	if opts.Route != nil {
+		if routeRulesUseProcess(opts.Route.Rules) {
+			return true
+		}
+		for i := range opts.Route.RuleSet {
+			rs := &opts.Route.RuleSet[i]
+			if rs.Type == "" || rs.Type == C.RuleSetTypeInline {
+				if headlessRulesUseProcess(rs.InlineOptions.Rules) {
+					return true
+				}
+			}
+		}
+	}
+	if opts.DNS != nil && dnsRulesUseProcess(opts.DNS.Rules) {
+		return true
+	}
+	return false
+}
+
+func routeRulesUseProcess(rules []option.Rule) bool {
+	for i := range rules {
+		switch rules[i].Type {
+		case "", C.RuleTypeDefault:
+			r := &rules[i].DefaultOptions
+			if len(r.ProcessName) > 0 || len(r.ProcessPath) > 0 || len(r.ProcessPathRegex) > 0 ||
+				len(r.PackageName) > 0 || len(r.PackageNameRegex) > 0 ||
+				len(r.User) > 0 || len(r.UserID) > 0 {
+				return true
+			}
+		case C.RuleTypeLogical:
+			if routeRulesUseProcess(rules[i].LogicalOptions.Rules) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func dnsRulesUseProcess(rules []option.DNSRule) bool {
+	for i := range rules {
+		switch rules[i].Type {
+		case "", C.RuleTypeDefault:
+			r := &rules[i].DefaultOptions
+			if len(r.ProcessName) > 0 || len(r.ProcessPath) > 0 || len(r.ProcessPathRegex) > 0 ||
+				len(r.PackageName) > 0 || len(r.PackageNameRegex) > 0 ||
+				len(r.User) > 0 || len(r.UserID) > 0 {
+				return true
+			}
+		case C.RuleTypeLogical:
+			if dnsRulesUseProcess(rules[i].LogicalOptions.Rules) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func headlessRulesUseProcess(rules []option.HeadlessRule) bool {
+	for i := range rules {
+		switch rules[i].Type {
+		case "", C.RuleTypeDefault:
+			r := &rules[i].DefaultOptions
+			if len(r.ProcessName) > 0 || len(r.ProcessPath) > 0 || len(r.ProcessPathRegex) > 0 ||
+				len(r.PackageName) > 0 || len(r.PackageNameRegex) > 0 {
+				return true
+			}
+		case C.RuleTypeLogical:
+			if headlessRulesUseProcess(rules[i].LogicalOptions.Rules) {
+				return true
+			}
+		}
+	}
+	return false
 }

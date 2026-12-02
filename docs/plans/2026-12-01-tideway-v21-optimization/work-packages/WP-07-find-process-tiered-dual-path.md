@@ -8,7 +8,7 @@
 | **下游依賴（Downstream）** | `WP-14`（品牌與識別重構）；與 `WP-08`（流量統計歸屬）協作 |
 | **工作分支（Branch）** | `feat/tideway-v21-upgrade` |
 | **標準提交訊息（Commit Message）** | `perf(process): implement tiered dual-path find_process and settings toggle` |
-| **目前狀態（Status）** | `PENDING` |
+| **目前狀態（Status）** | `DONE_REMOTE` |
 
 ---
 

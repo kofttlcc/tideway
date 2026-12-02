@@ -770,7 +770,10 @@ package enum TidewayCSTModel {
 
     // MARK: - Base Scaffolding
 
-    package static func ensureBaseScaffolding(_ editor: NativeEditorController) async throws {
+    package static func ensureBaseScaffolding(
+        _ editor: NativeEditorController,
+        defaultFindProcess: Bool = true
+    ) async throws {
         guard let rootDict = decodeObject(editor, pointer: "") else {
             throw NativeUIFailure.noDocument
         }
@@ -826,7 +829,7 @@ package enum TidewayCSTModel {
         }
         if rootDict["route"] == nil {
             let route: [String: Any] = [
-                "find_process": true,
+                "find_process": defaultFindProcess,
                 "default_domain_resolver": "system",
                 "auto_detect_interface": true,
                 "final": "Proxy",
@@ -936,7 +939,7 @@ package enum TidewayCSTModel {
         if let route = decodeObject(editor, pointer: "/route") {
             var additions: [NativeNewMember] = []
             if route["find_process"] == nil {
-                additions.append(try newMember("find_process", token: boolToken(true)))
+                additions.append(try newMember("find_process", token: boolToken(defaultFindProcess)))
             }
             if route["default_domain_resolver"] == nil {
                 additions.append(try newMember("default_domain_resolver", token: try stringToken("system")))
@@ -969,13 +972,18 @@ package enum TidewayCSTModel {
     }
 
     package static func setFindProcess(_ editor: NativeEditorController, enabled: Bool) async throws {
-        try await ensureBaseScaffolding(editor)
+        try await ensureBaseScaffolding(editor, defaultFindProcess: enabled)
         try await patchObject(editor, pointer: "/route", updates: [("find_process", enabled)], removals: [])
     }
 
     @discardableResult
-    package static func ensureDefaultFindProcessIfMissing(_ editor: NativeEditorController) async throws -> Bool {
+    package static func ensureDefaultFindProcessIfMissing(
+        _ editor: NativeEditorController,
+        preferredDefault: Bool = true
+    ) async throws -> Bool {
+        guard preferredDefault else { return false }
         if let route = decodeObject(editor, pointer: "/route") {
+            // 嚴格尊重使用者顯式設定的 true 或 false，絕不覆寫
             guard route["find_process"] == nil || route["find_process"] is NSNull else { return false }
             try await patchObject(editor, pointer: "/route", updates: [("find_process", true)], removals: [])
             return true
