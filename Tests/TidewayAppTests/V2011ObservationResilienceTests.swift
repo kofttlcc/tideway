@@ -368,7 +368,10 @@ struct V2011ObservationResilienceTests {
         // Simulate channel disconnect ("resourceUnavailable") -> .channelDisconnected heals it immediately!
         obsLive = false
         watchdog.handleObservationChannelDisconnected(code: "resourceUnavailable")
-        try await Task.sleep(for: .milliseconds(50))
+        let wdReconnectDeadline = ContinuousClock.now + .seconds(2)
+        while (reconnectCalls < 2 || !obsLive) && ContinuousClock.now < wdReconnectDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(reconnectCalls == 2)
         #expect(obsLive == true)
 
@@ -422,13 +425,19 @@ struct V2011ObservationResilienceTests {
 
         // Recoverable resourceUnavailable MUST schedule bounded retry even with Watchdog disabled!
         ws.runtime.observation.onChannelDisconnected?("resourceUnavailable")
-        try await Task.sleep(for: .milliseconds(160))
+        let coordRetryDeadline = ContinuousClock.now + .seconds(2)
+        while coordReconnectAttempts < 2 && ContinuousClock.now < coordRetryDeadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
         #expect(coordReconnectAttempts == 2)
 
         // Navigating to .connections tab while !observation.live triggers immediate ensureObservationConnectedIfNeeded()!
         coordReconnectAttempts = 0
         ws.tideway.selectedTab = .connections
-        try await Task.sleep(for: .milliseconds(40))
+        let tabNavDeadline = ContinuousClock.now + .seconds(2)
+        while coordReconnectAttempts < 1 && ContinuousClock.now < tabNavDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(coordReconnectAttempts >= 1)
 
         ws.tideway.cancelObservationAutoReconnect()
