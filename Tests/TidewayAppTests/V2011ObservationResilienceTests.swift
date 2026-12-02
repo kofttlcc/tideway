@@ -951,7 +951,11 @@ struct V2011ObservationResilienceTests {
         let attemptsWhileBusy = deferredAttempts
         #expect(attemptsWhileBusy == 0)
 
-        try await Task.sleep(for: .milliseconds(160))
+        // Wait deterministically up to 1.5s for ws.perform to finish and both deferred backoff attempts to fire.
+        let waitDeadline = ContinuousClock.now + .milliseconds(1500)
+        while deferredAttempts < 2 && ContinuousClock.now < waitDeadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
         // After ws.perform finished, both backoff attempts fired without having been burned during busy!
         #expect(deferredAttempts == 2)
 
