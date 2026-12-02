@@ -8,7 +8,7 @@
 | **下游依賴 (Downstream)** | `WP-13`（靜態與回歸測試）、`WP-14`（全面更名 Tideway 與舊版遷移） |
 | **執行分支 (Branch)** | `feat/tideway-v21-upgrade` |
 | **標準提交訊息 (Commit Message)** | `perf(pkg): enable pbzx compression, cap preinstall backups to 1, and apply postinstall AFSC before helper finalize` |
-| **目前狀態 (Status)** | `PENDING` |
+| **目前狀態 (Status)** | `DONE_REMOTE` |
 
 ---
 

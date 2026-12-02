@@ -195,6 +195,20 @@ def installer_scripts(
             pre += "    fi\n"
             pre += "    /bin/launchctl enable " + shell_literal("system/" + SERVICE) + " >/dev/null 2>&1 || true\n"
             pre += "fi\n"
+            pre += "# Prune older XiliuLocal.backup-* directories so at most 1 latest backup remains\n"
+            pre += "kept_backups=0\n"
+            pre += '(/bin/ls -1dt ' + shell_literal(BASE + ".backup-") + '* 2>/dev/null || true) | while IFS= read -r old_backup; do\n'
+            pre += '    [ -n "$old_backup" ] || continue\n'
+            pre += '    [ -d "$old_backup" ] && [ ! -L "$old_backup" ] || continue\n'
+            pre += '    kept_backups=$((kept_backups + 1))\n'
+            pre += '    if [ "$kept_backups" -le 1 ]; then continue; fi\n'
+            pre += '    case "$old_backup" in\n'
+            pre += '        ' + shell_literal(BASE + ".backup-") + '?*)\n'
+            pre += '            /bin/chmod -RN "$old_backup" >/dev/null 2>&1 || true\n'
+            pre += '            /bin/rm -rf "$old_backup" >/dev/null 2>&1 || true\n'
+            pre += '            ;;\n'
+            pre += '    esac\n'
+            pre += 'done\n'
             pre += "[ ! -e " + shell_literal(BASE) + " ] && [ ! -L " + shell_literal(BASE) + " ] || exit 77\n"
         pre += "[ ! -e " + shell_literal(DAEMON) + " ] && [ ! -L " + shell_literal(DAEMON) + " ] || exit 78\n"
         pre += "set +e\nservice_result=$(/bin/launchctl print " + shell_literal("system/" + SERVICE) + " 2>&1)\nservice_exit=$?\nset -e\n"
@@ -207,11 +221,52 @@ def installer_scripts(
 
     post = prelude() + "".join(
         "protect_directory " + shell_literal(path) + "\n"
-        for path in parents
-        + [
-            BASE,
-            BASE + "/versions",
-            version_root,
+        for path in parents + [BASE, BASE + "/versions", version_root]
+    )
+    if initial and operation == "finalize":
+        target_app = version_root + "/Xiliu.app"
+        post += "# Apply Apple File System Compression (AFSC) BEFORE helper service finalization\n"
+        post += "apply_afsc_compression() {\n"
+        post += "    src_app=" + shell_literal(target_app) + "\n"
+        post += "    stage_root=" + shell_literal(BASE) + "/.afsc-stage-$$\n"
+        post += '    staged_app="$stage_root/Xiliu.app"\n'
+        post += '    old_app="$stage_root/Xiliu.app.uncompressed"\n'
+        post += '    /bin/rm -rf "$stage_root" >/dev/null 2>&1 || true\n'
+        post += '    /bin/mkdir -m 0700 "$stage_root" || return 1\n'
+        post += '    if ! (/usr/bin/ditto -c --norsrc "$src_app" - | /usr/bin/ditto -x --hfsCompression - "$staged_app"); then\n'
+        post += '        /bin/rm -rf "$stage_root" >/dev/null 2>&1 || true\n'
+        post += '        return 1\n'
+        post += '    fi\n'
+        post += '    /usr/sbin/chown -Rh 0:0 "$staged_app" || { /bin/rm -rf "$stage_root" >/dev/null 2>&1 || true; return 1; }\n'
+        post += '    /bin/chmod -RN "$staged_app" >/dev/null 2>&1 || true\n'
+        post += '    /usr/bin/find "$staged_app" -type d -exec /bin/chmod 0755 {} + || { /bin/rm -rf "$stage_root" >/dev/null 2>&1 || true; return 1; }\n'
+        post += '    /usr/bin/find "$staged_app" -type f -perm +0111 -exec /bin/chmod 0755 {} + || { /bin/rm -rf "$stage_root" >/dev/null 2>&1 || true; return 1; }\n'
+        post += '    /usr/bin/find "$staged_app" -type f ! -perm +0111 -exec /bin/chmod 0644 {} + || { /bin/rm -rf "$stage_root" >/dev/null 2>&1 || true; return 1; }\n'
+        post += '    staged_helper="$staged_app/Contents/Library/LaunchServices/NativeTUNHelper"\n'
+        post += '    staged_sha=$(/usr/bin/shasum -a 256 "$staged_helper" 2>/dev/null || true)\n'
+        post += '    if [ "${staged_sha%% *}" != ' + shell_literal(str(helper_identity["sha256"])) + ' ]; then\n'
+        post += '        /bin/rm -rf "$stage_root" >/dev/null 2>&1 || true\n'
+        post += '        return 1\n'
+        post += '    fi\n'
+        post += '    if ! /usr/bin/codesign --verify --deep --strict "$staged_app" >/dev/null 2>&1; then\n'
+        post += '        /bin/rm -rf "$stage_root" >/dev/null 2>&1 || true\n'
+        post += '        return 1\n'
+        post += '    fi\n'
+        post += '    if /bin/mv "$src_app" "$old_app"; then\n'
+        post += '        if /bin/mv "$staged_app" "$src_app"; then\n'
+        post += '            /bin/rm -rf "$stage_root" >/dev/null 2>&1 || true\n'
+        post += '            return 0\n'
+        post += '        else\n'
+        post += '            /bin/mv "$old_app" "$src_app" >/dev/null 2>&1 || true\n'
+        post += '        fi\n'
+        post += '    fi\n'
+        post += '    /bin/rm -rf "$stage_root" >/dev/null 2>&1 || true\n'
+        post += '    return 1\n'
+        post += "}\n"
+        post += "apply_afsc_compression || true\n"
+    post += "".join(
+        "protect_directory " + shell_literal(path) + "\n"
+        for path in [
             version_root + "/Xiliu.app",
             version_root + "/Xiliu.app/Contents",
             version_root + "/Xiliu.app/Contents/Library",
@@ -495,6 +550,10 @@ def main() -> None:
         BASE,
         "--ownership",
         "recommended",
+        "--min-os-version",
+        "13.0",
+        "--compression",
+        "latest",
         "--identifier",
         f"local.xiliu.native.local-install.{release}",
         "--version",
@@ -520,6 +579,9 @@ def main() -> None:
         "exactPaths": {"installationRoot": BASE, "versionRoot": version_root, "App": version_root + "/Xiliu.app", "stateRoot": BASE + "/State", "daemon": DAEMON, "service": SERVICE},
         "expanded": None,
         "expandedVerified": True,
+        "pkgCompression": "latest-pbzx-min-macos-13.0",
+        "backupRetentionMax": 1,
+        "postinstallAFSCEnabled": True,
         "signingMode": args.signing_mode,
         "installerSigned": False,
         "privateKeyOperations": False,
