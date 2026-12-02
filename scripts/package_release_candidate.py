@@ -119,8 +119,10 @@ def strip_swift_executable(target: Path) -> None:
     """
     if target.is_symlink() or not target.is_file():
         raise ValueError(f"Expected regular Mach-O executable for strip: {target}")
-    # Remove any linker ad-hoc signature first so strip succeeds cleanly on arm64 Mach-O
-    subprocess.run(["/usr/bin/codesign", "--remove-signature", str(target)], capture_output=True, check=False)
+    # Run strip directly on the linker-signed arm64 Mach-O; calling
+    # `codesign --remove-signature` beforehand leaves trailing zero-padded
+    # slack in __LINKEDIT that Xcode 16's strip rejects. Subsequent
+    # `codesign --force` immediately replaces the invalidated ad-hoc signature.
     run_cmd("/usr/bin/strip", "-S", "-x", str(target))
 
 
