@@ -53,7 +53,7 @@ jobs:
 
   go-core-build-and-test:
     name: Go Core Tests & Build (macOS Apple Silicon)
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[run-macos]')
     needs: static-verify
     runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     timeout-minutes: 25
@@ -118,7 +118,7 @@ jobs:
 
   swift-unit-and-e2e-tests:
     name: Swift Unit & E2E Suites (macOS Apple Silicon)
-    if: github.event_name == 'workflow_dispatch' && inputs.run_mode != 'go-only'
+    if: (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[run-macos]')) && inputs.run_mode != 'go-only'
     needs: go-core-build-and-test
     runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     timeout-minutes: 35
