@@ -1486,7 +1486,7 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
         let envelope: PersistedEnvelope = lock.withLock {
             PersistedEnvelope(
                 schemaVersion: Self.currentSchemaVersion,
-                updatedAt: lastFlushedAt ?? Date(),
+                updatedAt: Date(),
                 allTime: allTimeBucket,
                 dailyBuckets: dailyBuckets,
                 archivedMonthlyBuckets: archivedMonthlyBuckets,
