@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <sys/acl.h>
 #include <sys/sysctl.h>
+#include <string.h>
 #include "trust.h"
 #include "trust_owner_darwin.h"
 
@@ -218,4 +219,41 @@ char *xiliu_broker_resource(int fd,int *error) {
  } else { *error=ENOTSUP;return NULL; }
  if(fstat(fd,&b) || a.st_dev!=b.st_dev || a.st_ino!=b.st_ino || a.st_mode!=b.st_mode){*error=ESTALE;return NULL;}return brokerJSON(r,error);
  }
+}
+
+int xiliu_broker_verify_utun_fast(
+    int fd,
+    uint64_t expected_dev,
+    uint64_t expected_ino,
+    uint32_t expected_mode,
+    uint64_t expected_object,
+    uint32_t expected_control_id,
+    uint32_t expected_unit
+) {
+ struct stat st = {0};
+ if (fstat(fd, &st) != 0) {
+  return errno ? errno : EBADF;
+ }
+ if ((uint64_t)st.st_dev != expected_dev ||
+     (uint64_t)st.st_ino != expected_ino ||
+     (uint32_t)(st.st_mode & S_IFMT) != expected_mode ||
+     !S_ISSOCK(st.st_mode)) {
+  return ESTALE;
+ }
+ struct socket_fdinfo info = {0};
+ if (proc_pidfdinfo(getpid(), fd, PROC_PIDFDSOCKETINFO, &info, sizeof(info)) != (int)sizeof(info)) {
+  return errno ? errno : ESTALE;
+ }
+ if (!info.psi.soi_so ||
+     info.psi.soi_so != expected_object ||
+     info.psi.soi_kind != SOCKINFO_KERN_CTL) {
+  return ESTALE;
+ }
+ struct kern_ctl_info *k = &info.psi.soi_proto.pri_kern_ctl;
+ if (k->kcsi_id != expected_control_id ||
+     k->kcsi_unit != expected_unit ||
+     strncmp(k->kcsi_name, "com.apple.net.utun_control", sizeof(k->kcsi_name)) != 0) {
+  return ESTALE;
+ }
+ return 0;
 }

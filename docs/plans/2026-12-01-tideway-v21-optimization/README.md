@@ -83,7 +83,7 @@ flowchart TD
 
 | WP | 階段 | 工作包文件 | 前置依賴 | 狀態 | Commit SHA | 備註／遠端自檢摘要 |
 |---|---|---|---|---|---|---|
-| WP-01 | Phase 1 | [WP-01-tun-dataplane-and-idle-wakeup.md](./work-packages/WP-01-tun-dataplane-and-idle-wakeup.md) | 無 | `PENDING` | — | — |
+| WP-01 | Phase 1 | [WP-01-tun-dataplane-and-idle-wakeup.md](./work-packages/WP-01-tun-dataplane-and-idle-wakeup.md) | 無 | `DONE_REMOTE` | `HEAD` | 12 檔改動；TUN 純 C 複驗/去 25ms kqueue/gVisor 批次讀/EXP_SendMsgX/PF_ROUTE 事件化/mixed 預設自檢全過，待本機 macOS 編譯與實機驗證 |
 | WP-02 | Phase 1 | [WP-02-core-verification-dedup-and-gc.md](./work-packages/WP-02-core-verification-dedup-and-gc.md) | WP-01 | `PENDING` | — | — |
 | WP-03 | Phase 1 | [WP-03-swift-verification-and-startup-unblock.md](./work-packages/WP-03-swift-verification-and-startup-unblock.md) | WP-02 | `PENDING` | — | — |
 | WP-04 | Phase 1 | [WP-04-ui-reactive-storm-and-standby.md](./work-packages/WP-04-ui-reactive-storm-and-standby.md) | 無 | `PENDING` | — | — |

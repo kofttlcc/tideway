@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 type ResourceIdentity struct {
@@ -37,6 +39,28 @@ func ObserveResource(fd int) (ResourceIdentity, error) {
 		return r, err
 	}
 	return r, nil
+}
+
+func VerifyUTUNResourceFast(fd int, expected ResourceIdentity) error {
+	if fd < 0 || expected.Object == 0 || expected.ControlName != "com.apple.net.utun_control" {
+		return errors.New("ownedTUNIdentityChanged")
+	}
+	rc := C.xiliu_broker_verify_utun_fast(
+		C.int(fd),
+		C.uint64_t(expected.Device),
+		C.uint64_t(expected.Inode),
+		C.uint32_t(expected.Mode),
+		C.uint64_t(expected.Object),
+		C.uint32_t(expected.ControlID),
+		C.uint32_t(expected.Unit),
+	)
+	if rc == 0 {
+		return nil
+	}
+	if rc == C.int(unix.EBADF) {
+		return unix.EBADF
+	}
+	return errors.New("ownedTUNIdentityChanged")
 }
 
 func ObserveSelf() (Peer, error) {

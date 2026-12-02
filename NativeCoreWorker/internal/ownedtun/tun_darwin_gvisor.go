@@ -45,7 +45,7 @@ func (t *NativeTun) WritePacket(pkt *stack.PacketBuffer) (int, error) {
 		return 0, unix.EAFNOSUPPORT
 	}
 
-	iovecs := make([]unix.Iovec, 0, 8)
+	iovecs := t.writeIovecs[:0]
 	iovecs = append(iovecs, headVec)
 	dataLen := 0
 	for _, s := range pkt.AsSlices() {
@@ -55,6 +55,10 @@ func (t *NativeTun) WritePacket(pkt *stack.PacketBuffer) (int, error) {
 		dataLen += len(s)
 		iovecs = rawfile.AppendIovecFromBytes(iovecs, s, rawfile.MaxIovs)
 	}
+	defer func() {
+		clear(iovecs)
+		t.writeIovecs = iovecs[:0]
+	}()
 	if dataLen == 0 {
 		return 0, nil
 	}
@@ -122,6 +126,7 @@ func (e *ownedChannelEndpoint) Attach(dispatcher stack.NetworkDispatcher) {
 
 	if prevCancel != nil {
 		prevCancel()
+		e.tun.wakeReadPoller()
 	}
 	e.Endpoint.Attach(dispatcher)
 	e.wg.Wait()
@@ -145,10 +150,58 @@ func (e *ownedChannelEndpoint) Wait() {
 	e.Endpoint.Wait()
 }
 
+func (e *ownedChannelEndpoint) injectPayload(payload []byte) {
+	if len(payload) == 0 {
+		return
+	}
+	var proto tcpip.NetworkProtocolNumber
+	switch header.IPVersion(payload) {
+	case header.IPv4Version:
+		proto = gHdr.IPv4ProtocolNumber
+	case header.IPv6Version:
+		proto = gHdr.IPv6ProtocolNumber
+	default:
+		return
+	}
+	// buffer.MakeWithData immediately copies payload into a right-sized pooled
+	// gVisor chunk (NewViewWithData), so no intermediate heap []byte copy is needed.
+	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{
+		Payload: buffer.MakeWithData(payload),
+	})
+	e.InjectInbound(proto, pkt)
+	pkt.DecRef()
+}
+
 func (e *ownedChannelEndpoint) readPump(ctx context.Context) {
 	defer e.wg.Done()
-	buf := make([]byte, e.mtu+PacketOffset)
 	stopExtra := func() bool { return ctx.Err() != nil }
+
+	e.tun.mu.Lock()
+	useBatch := e.tun.options.EXP_MultiPendingPackets
+	e.tun.mu.Unlock()
+
+	if useBatch {
+		for {
+			buffers, err := e.tun.batchReadUntil(stopExtra)
+			if err != nil {
+				if ctx.Err() != nil || errors.Is(err, os.ErrClosed) || !isTransientPacketIOError(err) {
+					return
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(5 * time.Millisecond):
+					continue
+				}
+			}
+			for _, b := range buffers {
+				e.injectPayload(b.Bytes())
+				b.Release()
+			}
+		}
+	}
+
+	buf := make([]byte, e.mtu+PacketOffset)
 	for {
 		n, err := e.tun.readUntil(buf, stopExtra)
 		if err != nil {
@@ -165,23 +218,7 @@ func (e *ownedChannelEndpoint) readPump(ctx context.Context) {
 		if n <= PacketOffset {
 			continue
 		}
-		payload := buf[PacketOffset:n]
-		var proto tcpip.NetworkProtocolNumber
-		switch header.IPVersion(payload) {
-		case header.IPv4Version:
-			proto = gHdr.IPv4ProtocolNumber
-		case header.IPv6Version:
-			proto = gHdr.IPv6ProtocolNumber
-		default:
-			continue
-		}
-		copied := make([]byte, len(payload))
-		copy(copied, payload)
-		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{
-			Payload: buffer.MakeWithData(copied),
-		})
-		e.InjectInbound(proto, pkt)
-		pkt.DecRef()
+		e.injectPayload(buf[PacketOffset:n])
 	}
 }
 

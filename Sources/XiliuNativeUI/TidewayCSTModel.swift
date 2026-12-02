@@ -385,7 +385,7 @@ package struct TidewayDNSNetworkState: Equatable, Sendable {
     package var tunAddress: String = "198.18.0.1/15"
     package var tunMTU: Int = 9000
     package var tunAutoRoute: Bool = true
-    package var tunStack: String = "system"
+    package var tunStack: String = "mixed"
     package var tunStrictRoute: Bool = false
     package var tunRouteExcludeAddress: [String] = []
     package var findProcess: Bool = true
@@ -499,6 +499,8 @@ package enum TidewayCSTModel {
             netDNS.tunAutoRoute = (tun["auto_route"] as? Bool) ?? true
             if let stack = tun["stack"] as? String, !stack.isEmpty {
                 netDNS.tunStack = stack
+            } else {
+                netDNS.tunStack = "mixed"
             }
             netDNS.tunStrictRoute = (tun["strict_route"] as? Bool) ?? false
             netDNS.tunRouteExcludeAddress = stringArray(tun["route_exclude_address"])
@@ -1101,11 +1103,9 @@ package enum TidewayCSTModel {
                 "tag": "tun-in",
                 "address": [trimmedAddress],
                 "mtu": mtu,
-                "auto_route": true
+                "auto_route": true,
+                "stack": (normalizedStack?.isEmpty == false ? normalizedStack! : "mixed")
             ]
-            if let normalizedStack, !normalizedStack.isEmpty {
-                tunObj["stack"] = normalizedStack
-            }
             if strictRoute == true {
                 tunObj["strict_route"] = true
             }

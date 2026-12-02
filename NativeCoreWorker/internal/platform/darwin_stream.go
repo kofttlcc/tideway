@@ -10,16 +10,30 @@ import (
 )
 
 const (
-	darwinStreamDefaultRetryDelay = 500 * time.Millisecond
-	darwinStreamMaxConsecutiveErr = 15
+	darwinStreamDefaultRetryDelay     = 500 * time.Millisecond
+	darwinStreamMaxConsecutiveErr     = 15
+	darwinStreamDefaultPollInterval   = time.Second
+	darwinStreamEventFallbackInterval = 30 * time.Second
+	darwinStreamEventDebounce         = 50 * time.Millisecond
 )
 
-// Actual OS polling source, distinct from PipeStream. Bounded snapshots and
-// strict first-state/error/stop/join semantics; each source owns its goroutine.
+// DarwinWakeSource signals asynchronous OS network/route changes to wake a
+// DarwinStream immediately without 1 Hz polling.
+type DarwinWakeSource interface {
+	C() <-chan struct{}
+	Close() error
+}
+
+// Actual OS observation source, distinct from PipeStream. Supports both
+// event-driven wakeups (PF_ROUTE) with slow fallback reconciliation and
+// bounded polling for tests or restricted environments.
 type DarwinStream struct {
 	mu               sync.Mutex
 	expected         Identity
 	snapshot         func(context.Context) (Update, error)
+	wake             DarwinWakeSource
+	pollInterval     time.Duration
+	adaptiveBackoff  bool
 	cancel           context.CancelFunc
 	events           chan Update
 	done             chan struct{}
@@ -31,7 +45,33 @@ type DarwinStream struct {
 }
 
 func NewDarwinStream(id Identity, snapshot func(context.Context) (Update, error)) *DarwinStream {
-	return &DarwinStream{expected: id, snapshot: snapshot, events: make(chan Update, 8), done: make(chan struct{})}
+	return &DarwinStream{
+		expected:     id,
+		snapshot:     snapshot,
+		pollInterval: darwinStreamDefaultPollInterval,
+		events:       make(chan Update, 8),
+		done:         make(chan struct{}),
+	}
+}
+
+func NewEventDrivenDarwinStream(
+	id Identity,
+	snapshot func(context.Context) (Update, error),
+	wake DarwinWakeSource,
+	fallbackInterval time.Duration,
+) *DarwinStream {
+	if fallbackInterval <= 0 {
+		fallbackInterval = darwinStreamEventFallbackInterval
+	}
+	return &DarwinStream{
+		expected:        id,
+		snapshot:        snapshot,
+		wake:            wake,
+		pollInterval:    fallbackInterval,
+		adaptiveBackoff: wake == nil,
+		events:          make(chan Update, 8),
+		done:            make(chan struct{}),
+	}
 }
 
 func isUnrecoverableStreamError(err error) bool {
@@ -62,8 +102,20 @@ func (s *DarwinStream) Bind(id Identity, token string) error {
 func (s *DarwinStream) loop(ctx context.Context, id Identity, token string) {
 	defer close(s.done)
 	defer close(s.events)
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
+	defer func() {
+		if s.wake != nil {
+			_ = s.wake.Close()
+		}
+	}()
+
+	baseInterval := s.pollInterval
+	if baseInterval <= 0 {
+		baseInterval = darwinStreamDefaultPollInterval
+	}
+	currentInterval := baseInterval
+	if s.adaptiveBackoff {
+		currentInterval = time.Second
+	}
 
 	retryDelay := s.retryDelay
 	if retryDelay <= 0 {
@@ -74,6 +126,11 @@ func (s *DarwinStream) loop(ctx context.Context, id Identity, token string) {
 		maxConsecutive = darwinStreamMaxConsecutiveErr
 	}
 	consecutiveErrs := 0
+
+	var wakeCh <-chan struct{}
+	if s.wake != nil {
+		wakeCh = s.wake.C()
+	}
 
 	var previous string
 	for {
@@ -104,6 +161,9 @@ func (s *DarwinStream) loop(ctx context.Context, id Identity, token string) {
 				s.mu.Unlock()
 				return
 			}
+			if s.adaptiveBackoff {
+				currentInterval = time.Second
+			}
 			timer := time.NewTimer(retryDelay)
 			select {
 			case <-ctx.Done():
@@ -127,7 +187,8 @@ func (s *DarwinStream) loop(ctx context.Context, id Identity, token string) {
 			return
 		}
 		current := string(bytes)
-		if previous != current {
+		changed := previous != current
+		if changed {
 			select {
 			case s.events <- update:
 				previous = current
@@ -140,10 +201,44 @@ func (s *DarwinStream) loop(ctx context.Context, id Identity, token string) {
 				return
 			}
 		}
+		if s.adaptiveBackoff {
+			if changed {
+				currentInterval = time.Second
+			} else if currentInterval < baseInterval {
+				currentInterval *= 2
+				if currentInterval > baseInterval {
+					currentInterval = baseInterval
+				}
+			}
+		}
+
+		waitTimer := time.NewTimer(currentInterval)
 		select {
 		case <-ctx.Done():
+			waitTimer.Stop()
 			return
-		case <-ticker.C:
+		case <-waitTimer.C:
+		case _, ok := <-wakeCh:
+			waitTimer.Stop()
+			if !ok {
+				wakeCh = nil
+				s.adaptiveBackoff = true
+				currentInterval = 2 * time.Second
+				continue
+			}
+			// Coalesce bursty kernel PF_ROUTE messages briefly before re-snapshotting.
+			debounce := time.NewTimer(darwinStreamEventDebounce)
+			select {
+			case <-ctx.Done():
+				debounce.Stop()
+				return
+			case <-debounce.C:
+			}
+			// Drain any buffered duplicate wakeup signal.
+			select {
+			case <-wakeCh:
+			default:
+			}
 		}
 	}
 }
@@ -175,6 +270,9 @@ func (s *DarwinStream) Stop() error {
 	if s.cancel != nil {
 		s.cancel()
 	} else {
+		if s.wake != nil {
+			_ = s.wake.Close()
+		}
 		close(s.done)
 		close(s.events)
 	}

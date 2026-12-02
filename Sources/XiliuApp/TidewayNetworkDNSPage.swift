@@ -21,7 +21,7 @@ struct TidewayNetworkDNSPage: View {
     @SwiftUI.State private var isTUNExpanded: Bool = false
     @SwiftUI.State private var tunAddress: String = "198.18.0.1/15"
     @SwiftUI.State private var tunMTUText: String = "9000"
-    @SwiftUI.State private var tunStack: String = "system"
+    @SwiftUI.State private var tunStack: String = "mixed"
     @SwiftUI.State private var tunStrictRoute: Bool = false
     @SwiftUI.State private var tunRouteExcludeText: String = ""
     @SwiftUI.State private var findProcessEnabled: Bool = true
@@ -381,13 +381,13 @@ struct TidewayNetworkDNSPage: View {
                             Text("協定棧 (stack)")
                                 .frame(width: 140, alignment: .leading)
                             Picker("協定棧", selection: $tunStack) {
-                                Text("system（系統原生，推薦）").tag("system")
-                                Text("mixed（混合棧）").tag("mixed")
+                                Text("mixed（混合棧，預設·遊戲 UDP 推薦）").tag("mixed")
+                                Text("system（系統原生，高吞吐對比）").tag("system")
                                 Text("gvisor（純使用者態）").tag("gvisor")
                             }
                             .labelsHidden()
                             .pickerStyle(.menu)
-                            .frame(width: 240)
+                            .frame(width: 260)
                             Spacer()
                         }
 
@@ -495,7 +495,7 @@ struct TidewayNetworkDNSPage: View {
         allowLAN = state.allowLAN
         tunAddress = state.tunAddress
         tunMTUText = String(state.tunMTU)
-        tunStack = ["system", "mixed", "gvisor"].contains(state.tunStack) ? state.tunStack : "system"
+        tunStack = ["system", "mixed", "gvisor"].contains(state.tunStack) ? state.tunStack : "mixed"
         tunStrictRoute = state.tunStrictRoute
         tunRouteExcludeText = state.tunRouteExcludeAddress.joined(separator: ", ")
         findProcessEnabled = state.findProcess

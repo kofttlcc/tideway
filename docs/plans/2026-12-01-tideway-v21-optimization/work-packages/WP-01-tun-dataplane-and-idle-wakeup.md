@@ -8,7 +8,7 @@
 | **Downstream** | `WP-02`（共用 `NativeCoreWorker/internal/parent/trust.h` 與 `trust_darwin.m`） |
 | **Branch** | `feat/tideway-v21-upgrade` |
 | **Standard Commit Message** | `perf(core): eliminate per-packet TUN CGO validation, 40Hz kqueue poll, and 1Hz RIB polling` |
-| **Status** | `PENDING` |
+| **Status** | `DONE (REMOTE-STATIC-VERIFIED)` |
 
 ---
 
