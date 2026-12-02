@@ -2237,6 +2237,7 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
             var lastFlushAt = ContinuousClock.now
             let flushInterval: Duration = .milliseconds(100)
 
+            @MainActor
             func flushPendingIfNeeded(force: Bool) {
                 guard self.connectivityEpoch == epoch else { return }
                 let nowInstant = ContinuousClock.now
@@ -2265,6 +2266,7 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
             let outcome: ConnectivityBatchOutcome = await withTaskGroup(
                 of: (String, Result<[NativeNodeConnectivityResult], Error>).self
             ) { group in
+                @MainActor
                 func launchNext() {
                     guard nextIndex < cleanTags.count else { return }
                     let tag = cleanTags[nextIndex]
