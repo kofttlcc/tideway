@@ -175,7 +175,7 @@ package enum NativeWorkerProfileLoader {
             id: baseline.distribution ?? "sing-box-\(baseline.coreVersion)",
             title: "sing-box \(baseline.coreVersion)",
             origin: "bundle-runtime",
-            corePath: "Resources/native-sing-box",
+            corePath: "Helpers/NativeCoreWorker",
             manifest: baseline
         )
         let workerURL = contents.appendingPathComponent("Helpers/NativeCoreWorker")

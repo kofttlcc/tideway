@@ -29,14 +29,17 @@ import datetime, hashlib, json, os, plistlib, re, ssl, stat, struct, subprocess
 
 APP_ID = 'local.xiliu.app.native.development'
 AGENT_ID = 'local.xiliu.native.runtime.development'
-CORE_ID = 'local.xiliu.native.core'
+COREWORKER_ID = 'local.xiliu.native.coreworker'
 HELPER_ID = 'local.xiliu.native.tunhelper'
 WORKER_ID = 'local.xiliu.scriptworker'
-RELATIVE = {'app':'Contents/MacOS/XiliuApp', 'core':'Contents/Resources/native-sing-box',
-            'agent':'Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent',
-            'helper':'Contents/Library/LaunchServices/NativeTUNHelper'}
+RELATIVE = {
+    'app': 'Contents/MacOS/XiliuApp',
+    'coreworker': 'Contents/Helpers/NativeCoreWorker',
+    'agent': 'Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent',
+    'helper': 'Contents/Library/LaunchServices/NativeTUNHelper',
+}
 WORKER_PATH = 'Contents/Resources/ScriptWorker.app/Contents/MacOS/ScriptWorker'
-IDENTIFIERS = {'app':APP_ID, 'core':CORE_ID, 'agent':AGENT_ID, 'helper':HELPER_ID, 'worker':WORKER_ID}
+IDENTIFIERS = {'app': APP_ID, 'coreworker': COREWORKER_ID, 'agent': AGENT_ID, 'helper': HELPER_ID, 'worker': WORKER_ID}
 MODES = ('ad-hoc', 'development')
 
 def require(value, reason):

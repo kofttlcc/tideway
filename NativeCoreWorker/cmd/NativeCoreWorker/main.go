@@ -11,6 +11,7 @@ import (
 	"os"
 	"runtime/debug"
 
+	"github.com/sagernet/sing-box/cmd/singboxcli"
 	"github.com/sagernet/sing-box/common/srs"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
@@ -30,7 +31,24 @@ func configureWorkerMemoryPolicy() {
 	}
 }
 
+func extractCLIModeArgs(args []string) ([]string, bool) {
+	if len(args) >= 2 && args[0] == "--mode" && args[1] == "cli" {
+		return args[2:], true
+	}
+	if len(args) >= 1 && args[0] == "--mode=cli" {
+		return args[1:], true
+	}
+	return nil, false
+}
+
 func main() {
+	if cliArgs, ok := extractCLIModeArgs(os.Args[1:]); ok {
+		if err := singboxcli.Execute(cliArgs); err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "version" {
 		printVersion()
 		return
@@ -38,7 +56,7 @@ func main() {
 
 	fs := flag.NewFlagSet("NativeCoreWorker", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	mode := fs.String("mode", "worker", "Execution mode: worker, check, or compile-ruleset")
+	mode := fs.String("mode", "worker", "Execution mode: worker, check, compile-ruleset, or cli")
 	channelFD := fs.Int("channel-fd", 3, "Inherited AF_UNIX control socket FD in worker mode")
 	configPath := fs.String("config", "", "Configuration JSON file path (or '-' for stdin) in check mode")
 	workingDir := fs.String("working-dir", "", "Optional sing-box working directory in check mode")
@@ -88,7 +106,7 @@ func main() {
 			os.Exit(1)
 		}
 	default:
-		fmt.Fprintf(os.Stderr, "unsupported --mode %q (expected worker, check, or compile-ruleset)\n", *mode)
+		fmt.Fprintf(os.Stderr, "unsupported --mode %q (expected worker, check, compile-ruleset, or cli)\n", *mode)
 		os.Exit(64)
 	}
 }

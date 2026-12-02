@@ -5,7 +5,7 @@ validator. NativeCompatibleRegistry/B's reviewed profile validates those before
 any core execution. New worker roles are never inferred from registry input.
 """
 import re
-from signing_policy import require,CORE_ID
+from signing_policy import require,COREWORKER_ID
 VERSIONS={'1.14.1','1.14.2'}
 
 def layouts(registry):
@@ -17,14 +17,14 @@ def layouts(registry):
         require(isinstance(identifier,str) and identifier not in seen,'duplicate/missing composition ID');seen.add(identifier)
         require(version in VERSIONS and entry.get('compatibilityProfile')=='sing-box-'+version+'-native-1','unsupported reviewed version/profile')
         if origin=='official-fixed-vendor':
-            require(identifier=='official-'+version,'official composition ID/version mismatch');code_id=CORE_ID
+            require(identifier=='official-'+version,'official composition ID/version mismatch');code_id=COREWORKER_ID
         else:
             require(origin=='local-corrected-candidate' and identifier=='local-corrected-1' and version=='1.14.2','unsupported origin/role')
             code_id='local.xiliu.native.core.candidate'
         path=entry.get('corePath')
-        if path=='Resources/native-sing-box':
+        if path=='Helpers/NativeCoreWorker':
             require(origin=='official-fixed-vendor' and primary is None and identifier==registry.get('defaultID'),'single official default primary required')
-            primary=identifier;role='core'
+            primary=identifier;role='coreworker'
         else:
             require(path=='Resources/NativeCompositions/'+identifier+'/sing-box','noncanonical or arbitrary core path')
             role='composition:'+identifier
@@ -41,4 +41,4 @@ def code_identifier(role):
     identifier=role[len('composition:'):]
     if identifier=='local-corrected-1':return 'local.xiliu.native.core.candidate'
     require(identifier in {'official-'+version for version in VERSIONS},'unreviewed executable role')
-    return CORE_ID
+    return COREWORKER_ID

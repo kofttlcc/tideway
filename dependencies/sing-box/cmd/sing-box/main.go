@@ -2,10 +2,13 @@
 
 package main
 
-import "github.com/sagernet/sing-box/log"
+import (
+	"github.com/sagernet/sing-box/cmd/singboxcli"
+	"github.com/sagernet/sing-box/log"
+)
 
 func main() {
-	if err := mainCommand.Execute(); err != nil {
+	if err := singboxcli.ExecuteOSArgs(); err != nil {
 		log.Fatal(err)
 	}
 }

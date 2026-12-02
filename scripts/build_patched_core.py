@@ -88,8 +88,7 @@ def write_notice(target: Path, version: str, team: str) -> None:
         f"Xiliu Local Core Distribution ({DISTRIBUTION})\n"
         f"Base version: sing-box {version} (commit {COMMIT})\n"
         f"Components included:\n"
-        f"- sing-box CLI core (`dependencies/sing-box`)\n"
-        f"- NativeCoreWorker control worker (`NativeCoreWorker/`)\n"
+        f"- Unified NativeCoreWorker (`NativeCoreWorker/`, embedding sing-box {version} runtime and `--mode cli` tools)\n"
         f"- Incorporated Go module dependencies under `dependencies/` and `Vendor/go-modules/`\n"
         f"{team_note}\n"
         f"Built completely offline via Vendor/go-modules and workspace Go 1.26.7 toolchain.\n"
@@ -143,7 +142,12 @@ def main() -> None:
     parser.add_argument(
         "--update-product-core",
         action="store_true",
-        help="Update Vendor/product-core.json with the newly built binaries and real SHA-256 digests",
+        help="Update Vendor/product-core.json with the newly built unified NativeCoreWorker and real SHA-256 digest",
+    )
+    parser.add_argument(
+        "--legacy-standalone-sing-box",
+        action="store_true",
+        help="Optional test-only flag to also build standalone sing-box binary (disabled by default)",
     )
     args = parser.parse_args()
 
@@ -162,34 +166,35 @@ def main() -> None:
 
     sing_box_src = ROOT / "dependencies/sing-box"
     worker_src = ROOT / "NativeCoreWorker"
-    sing_box_bin = out_dir / "sing-box"
     worker_bin = out_dir / "NativeCoreWorker"
 
-    sing_box_ldflags = (
-        f"-X github.com/sagernet/sing-box/constant.Version={args.version} "
-        f"-X runtime.godebugDefault=multipathtcp=0,tlssha1=1 -checklinkname=0 -s -w -buildid="
-    )
-    sing_box_cmd_rel = [
-        "go",
-        "build",
-        "-mod=readonly",
-        "-trimpath",
-        "-tags",
-        TAGS,
-        "-ldflags",
-        sing_box_ldflags,
-        "-o",
-        sing_box_bin.relative_to(ROOT).as_posix(),
-        "./cmd/sing-box",
-    ]
-    subprocess.run(
-        [str(go_bin), *sing_box_cmd_rel[1:-2], str(sing_box_bin), "./cmd/sing-box"],
-        cwd=sing_box_src,
-        env=env,
-        check=True,
-        timeout=900,
-    )
-    sing_box_bin.chmod(0o755)
+    if args.legacy_standalone_sing_box:
+        sing_box_bin = out_dir / "sing-box"
+        sing_box_ldflags = (
+            f"-X github.com/sagernet/sing-box/constant.Version={args.version} "
+            f"-X runtime.godebugDefault=multipathtcp=0,tlssha1=1 -checklinkname=0 -s -w -buildid="
+        )
+        sing_box_cmd_rel = [
+            "go",
+            "build",
+            "-mod=readonly",
+            "-trimpath",
+            "-tags",
+            TAGS,
+            "-ldflags",
+            sing_box_ldflags,
+            "-o",
+            sing_box_bin.relative_to(ROOT).as_posix(),
+            "./cmd/sing-box",
+        ]
+        subprocess.run(
+            [str(go_bin), *sing_box_cmd_rel[1:-2], str(sing_box_bin), "./cmd/sing-box"],
+            cwd=sing_box_src,
+            env=env,
+            check=True,
+            timeout=900,
+        )
+        sing_box_bin.chmod(0o755)
 
     worker_ldflags_parts = [
         f"-X github.com/sagernet/sing-box/constant.Version={args.version}",
@@ -225,14 +230,18 @@ def main() -> None:
     )
     worker_bin.chmod(0o755)
 
-    sing_box_version_out = subprocess.check_output([str(sing_box_bin), "version"], text=True, timeout=15)
+    cli_version_out = subprocess.check_output([str(worker_bin), "--mode", "cli", "version"], text=True, timeout=15)
     worker_version_out = subprocess.check_output([str(worker_bin), "--version"], text=True, timeout=15)
+    worker_rel = worker_bin.relative_to(ROOT).as_posix()
+    worker_sha = sha256_file(worker_bin)
+    worker_bytes = worker_bin.stat().st_size
 
     assets = copy_licenses(out_dir, args.version, args.team)
 
     receipt_path = out_dir / "build-receipt.json"
     receipt = {
         "schema": 2,
+        "unifiedCoreWorker": True,
         "distribution": DISTRIBUTION,
         "baseVersion": args.version,
         "baseCoreCommit": COMMIT,
@@ -241,16 +250,16 @@ def main() -> None:
         "tags": TAGS,
         "expectedTeam": args.team or None,
         "singBox": {
-            "path": sing_box_bin.relative_to(ROOT).as_posix(),
-            "sha256": sha256_file(sing_box_bin),
-            "bytes": sing_box_bin.stat().st_size,
-            "buildCommand": sing_box_cmd_rel,
-            "versionOutput": sing_box_version_out.strip(),
+            "path": worker_rel,
+            "sha256": worker_sha,
+            "bytes": worker_bytes,
+            "buildCommand": worker_cmd_rel,
+            "versionOutput": cli_version_out.strip(),
         },
         "nativeCoreWorker": {
-            "path": worker_bin.relative_to(ROOT).as_posix(),
-            "sha256": sha256_file(worker_bin),
-            "bytes": worker_bin.stat().st_size,
+            "path": worker_rel,
+            "sha256": worker_sha,
+            "bytes": worker_bytes,
             "buildCommand": worker_cmd_rel,
             "versionOutput": json.loads(worker_version_out),
         },
@@ -264,10 +273,10 @@ def main() -> None:
             "distribution": DISTRIBUTION,
             "baseVersion": args.version,
             "baseCoreCommit": COMMIT,
-            "corePath": receipt["singBox"]["path"],
-            "coreSHA256": receipt["singBox"]["sha256"],
-            "workerPath": receipt["nativeCoreWorker"]["path"],
-            "workerSHA256": receipt["nativeCoreWorker"]["sha256"],
+            "corePath": worker_rel,
+            "coreSHA256": worker_sha,
+            "workerPath": worker_rel,
+            "workerSHA256": worker_sha,
             "buildReceiptPath": receipt_path.relative_to(ROOT).as_posix(),
             "buildReceiptSHA256": sha256_file(receipt_path),
             "assets": {

@@ -4,7 +4,7 @@
 Never accesses the Keychain, never uses private keys, and never executes signing.
 Generates a clean isolated bundle copy, Team.xcconfig / Human.xcconfig,
 entitlements, shell driver, post-sign manifest pin refresher, and
-HumanSigning.xcodeproj with 7 chained inside-out PBXLegacyTarget build steps.
+HumanSigning.xcodeproj with 6 chained inside-out PBXLegacyTarget build steps.
 """
 
 from __future__ import annotations
@@ -26,12 +26,11 @@ from signing_policy import is_protected_path, require_output, safe_path
 
 STEPS: list[tuple[str, str]] = [
     ("1-Sign-ScriptWorker", "scriptworker"),
-    ("2-Sign-SingBox", "singbox"),
-    ("3-Sign-NativeCoreWorker", "coreworker"),
-    ("4-Sign-NativeTUNHelper", "tunhelper"),
-    ("5-Sign-NativeRuntimeAgent", "runtimeagent"),
-    ("6-Refresh-Manifest-Pins", "refresh-pins"),
-    ("7-Sign-Outer-XiliuApp", "outer-app"),
+    ("2-Sign-NativeCoreWorker", "coreworker"),
+    ("3-Sign-NativeTUNHelper", "tunhelper"),
+    ("4-Sign-NativeRuntimeAgent", "runtimeagent"),
+    ("5-Refresh-Manifest-Pins", "refresh-pins"),
+    ("6-Sign-Outer-XiliuApp", "outer-app"),
 ]
 
 
@@ -53,7 +52,6 @@ FLAGS_RE = re.compile(r"flags=(0x[0-9a-f]+\\([^)]*\\))")
 
 INNER_SPECS = (
     ("worker", "Contents/Resources/ScriptWorker.app", "Contents/Resources/ScriptWorker.app/Contents/MacOS/ScriptWorker", "local.xiliu.scriptworker"),
-    ("core", "Contents/Resources/native-sing-box", "Contents/Resources/native-sing-box", "local.xiliu.native.core"),
     ("coreworker", "Contents/Helpers/NativeCoreWorker", "Contents/Helpers/NativeCoreWorker", "local.xiliu.native.coreworker"),
     ("helper", "Contents/Library/LaunchServices/NativeTUNHelper", "Contents/Library/LaunchServices/NativeTUNHelper", "local.xiliu.native.tunhelper"),
     ("agent", "Contents/XPCServices/NativeRuntimeAgent.xpc", "Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent", "local.xiliu.native.runtime.development"),
@@ -132,15 +130,15 @@ def refresh_app(app: Path) -> None:
 
     runtime_path = contents / "Resources/NativeRuntime.json"
     runtime_json = json.loads(runtime_path.read_text(encoding="utf-8"))
-    runtime_json["coreSHA256"] = components["core"]["sha256"]
+    runtime_json["coreSHA256"] = components["coreworker"]["sha256"]
     runtime_json["workerSHA256"] = components["coreworker"]["sha256"]
     runtime_json["scriptWorkerSHA256"] = components["worker"]["sha256"]
     runtime_path.write_text(json.dumps(runtime_json, ensure_ascii=False, indent=2) + "\\n", encoding="utf-8")
 
     tun_path = contents / "Resources/NativeTUN.json"
     tun_json = json.loads(tun_path.read_text(encoding="utf-8"))
-    tun_json["coreSHA256"] = components["core"]["sha256"]
-    tun_json["coreCDHash"] = components["core"]["cdhash"]
+    tun_json["coreSHA256"] = components["coreworker"]["sha256"]
+    tun_json["coreCDHash"] = components["coreworker"]["cdhash"]
     tun_json["agentSHA256"] = components["agent"]["sha256"]
     tun_json["agentCDHash"] = components["agent"]["cdhash"]
     tun_json["helperSHA256"] = components["helper"]["sha256"]
@@ -154,7 +152,7 @@ def refresh_app(app: Path) -> None:
         "team": team,
         "components": {
             role: components[role]
-            for role in ("core", "coreworker", "agent", "helper", "worker")
+            for role in ("coreworker", "agent", "helper", "worker")
         },
     }
     signing_policy_path.write_text(json.dumps(signing_policy, ensure_ascii=False, indent=2) + "\\n", encoding="utf-8")
@@ -242,9 +240,6 @@ sign_target() {
 case "$STEP" in
     scriptworker)
         sign_target "local.xiliu.scriptworker" "$PROJECT_DIR/ScriptWorker.entitlements" "$APP/Contents/Resources/ScriptWorker.app"
-        ;;
-    singbox)
-        sign_target "local.xiliu.native.core" "$PROJECT_DIR/Minimal.entitlements" "$APP/Contents/Resources/native-sing-box"
         ;;
     coreworker)
         sign_target "local.xiliu.native.coreworker" "$PROJECT_DIR/Minimal.entitlements" "$APP/Contents/Helpers/NativeCoreWorker"

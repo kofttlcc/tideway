@@ -24,15 +24,15 @@ package enum NativeCompositionSigningLayout {
                 throw NativeRuntimeFailure("signingRegistry", "組合精確 SHA 或路徑不符")
             }
             let role: String
-            if entry.corePath == "Resources/native-sing-box" || entry.id == registry.defaultID {
+            if entry.corePath == "Helpers/NativeCoreWorker" || entry.id == registry.defaultID {
                 guard primary == nil, entry.id == registry.defaultID else {
                     throw NativeRuntimeFailure("signingRegistry", "只接受一個預設核心組合")
                 }
-                primary = entry.id; role = "core"
+                primary = entry.id; role = "coreworker"
             } else {
                 role = "composition:" + entry.id
             }
-            result[role] = .init(id: entry.id, path: "Contents/" + entry.corePath, identifier: "local.xiliu.native.core", sha256: entry.manifest.coreSHA256)
+            result[role] = .init(id: entry.id, path: "Contents/" + entry.corePath, identifier: "local.xiliu.native.coreworker", sha256: entry.manifest.coreSHA256)
         }
         guard primary != nil else { throw NativeRuntimeFailure("signingRegistry", "組合缺少預設核心") }
         return result

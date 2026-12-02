@@ -138,7 +138,14 @@ package final class NativeRuntimeListener: NSObject, NSXPCListenerDelegate, @unc
         let client = appContents.appendingPathComponent("MacOS/XiliuApp")
         clientPin = try NativeCodePin.inspect(client)
         servicePin = try NativeCodePin.inspect(serviceBinary)
-        let core = try NativeCodePin.inspect(appContents.appendingPathComponent("Resources/native-sing-box"), expectedSHA256: manifest.coreSHA256)
+        let expectedCoreSHA = manifest.workerSHA256 ?? manifest.coreSHA256
+        guard expectedCoreSHA == manifest.coreSHA256 else {
+            throw NativeRuntimeFailure("identityMismatch", "NativeRuntime.json coreSHA256 與 workerSHA256 不一致")
+        }
+        let core = try NativeCodePin.inspect(
+            appContents.appendingPathComponent("Helpers/NativeCoreWorker"),
+            expectedSHA256: expectedCoreSHA
+        )
         let compositions = try NativeCompatibleRegistry.load(contents: appContents)
         // Acquire the listener only after every earlier throwing preparation.
         owner = NativeRuntimeOwner(manifest: manifest, corePin: core, compositions: compositions, compositionContents: appContents)

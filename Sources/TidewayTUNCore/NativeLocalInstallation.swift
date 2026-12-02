@@ -503,15 +503,12 @@ package enum NativeLocalInstallation {
         let runtimeFD = try protectedFD(targetContents.appendingPathComponent("Resources/NativeRuntime.json"), directory: false)
         close(runtimeFD)
 
-        var expected = [
+        let expected = [
             "app": ("Xiliu.app/Contents/MacOS/XiliuApp", NativeTUNPackage.appID),
-            "core": ("Xiliu.app/Contents/Resources/native-sing-box", "local.xiliu.native.core"),
+            "coreworker": ("Xiliu.app/Contents/Helpers/NativeCoreWorker", "local.xiliu.native.coreworker"),
             "agent": ("Xiliu.app/Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent", try NativeRuntimeManifest.load(contents: targetContents).serviceName),
             "helper": ("Xiliu.app/Contents/Library/LaunchServices/NativeTUNHelper", NativeTUNPackage.service),
         ]
-        if definition.components["coreworker"] != nil {
-            expected["coreworker"] = ("Xiliu.app/Contents/Helpers/NativeCoreWorker", "local.xiliu.native.coreworker")
-        }
         guard Set(definition.components.keys) == Set(expected.keys) else {
             throw NativeRuntimeFailure("localManifestInvalid", "安裝清單含未核定或缺少必要元件角色")
         }
@@ -600,12 +597,15 @@ package enum NativeLocalInstallation {
             _ = try NativeCompatibleRegistry.load(contents: targetContents, skipCoreBinaryInspect: true)
         }
         let tun = try NativeTUNPackage.load(targetContents)
-        guard tun.coreSHA256 == definition.components["core"]!.sha256,
-              tun.coreCDHash == definition.components["core"]!.cdhash,
-              tun.agentSHA256 == definition.components["agent"]!.sha256,
-              tun.agentCDHash == definition.components["agent"]!.cdhash,
-              tun.helperSHA256 == definition.components["helper"]!.sha256,
-              tun.helperCDHash == definition.components["helper"]!.cdhash,
+        guard let coreWorkerComponent = definition.components["coreworker"],
+              let agentComponent = definition.components["agent"],
+              let helperComponent = definition.components["helper"],
+              tun.coreSHA256 == coreWorkerComponent.sha256,
+              tun.coreCDHash == coreWorkerComponent.cdhash,
+              tun.agentSHA256 == agentComponent.sha256,
+              tun.agentCDHash == agentComponent.cdhash,
+              tun.helperSHA256 == helperComponent.sha256,
+              tun.helperCDHash == helperComponent.cdhash,
               definition.files["Service/" + NativeTUNPackage.plist]?.sha256 == definition.daemonSHA256 else {
             throw NativeRuntimeFailure("localCompositionMismatch", "本機服務／固定核心與安裝清單不符")
         }

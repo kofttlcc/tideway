@@ -56,7 +56,6 @@ EXPECTED_COMPONENTS: tuple[tuple[str, str, str, bool], ...] = (
     ("NativeRuntimeAgent", "Contents/XPCServices/NativeRuntimeAgent.xpc", "local.xiliu.native.runtime.development", False),
     ("NativeTUNHelper", "Contents/Library/LaunchServices/NativeTUNHelper", "local.xiliu.native.tunhelper", False),
     ("NativeCoreWorker", "Contents/Helpers/NativeCoreWorker", "local.xiliu.native.coreworker", False),
-    ("native-sing-box", "Contents/Resources/native-sing-box", "local.xiliu.native.core", False),
     ("ScriptWorker", "Contents/Resources/ScriptWorker.app", "local.xiliu.scriptworker", True),
 )
 
@@ -221,12 +220,14 @@ def validate_bundle(app: Path | str, mode: str, expected_team: str | None) -> di
         "NativeRuntimeAgent": contents / "XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent",
         "NativeTUNHelper": contents / "Library/LaunchServices/NativeTUNHelper",
         "NativeCoreWorker": contents / "Helpers/NativeCoreWorker",
-        "native-sing-box": contents / "Resources/native-sing-box",
         "ScriptWorker": contents / "Resources/ScriptWorker.app/Contents/MacOS/ScriptWorker",
     }
     for name, bin_path in macho_paths.items():
         if not check_macho(bin_path):
             errors.append(f"Missing or non-executable Mach-O binary for {name}: {bin_path.relative_to(app)}")
+    legacy_dup_core = contents / "Resources/native-sing-box"
+    if legacy_dup_core.exists() or legacy_dup_core.is_symlink():
+        errors.append("Deprecated duplicate binary must not be bundled: Contents/Resources/native-sing-box")
 
     # 2. Bundle Info.plists & LaunchDaemon template
     info_checks = [
@@ -290,12 +291,10 @@ def validate_bundle(app: Path | str, mode: str, expected_team: str | None) -> di
             errors.append(f"NativeRuntime.json adapterVersion mismatch: {runtime_json.get('adapterVersion')!r}")
         if not str(runtime_json.get("coreVersion", "")).startswith("1.14."):
             errors.append(f"NativeRuntime.json coreVersion must be 1.14.x, got {runtime_json.get('coreVersion')!r}")
-        if is_regular_non_symlink(macho_paths["native-sing-box"]):
-            actual_core_sha = sha256_file(macho_paths["native-sing-box"])
-            if runtime_json.get("coreSHA256") != actual_core_sha:
-                errors.append("NativeRuntime.json coreSHA256 does not match Contents/Resources/native-sing-box")
         if is_regular_non_symlink(macho_paths["NativeCoreWorker"]):
             actual_worker_sha = sha256_file(macho_paths["NativeCoreWorker"])
+            if runtime_json.get("coreSHA256") != actual_worker_sha:
+                errors.append("NativeRuntime.json coreSHA256 does not match Contents/Helpers/NativeCoreWorker")
             if runtime_json.get("workerSHA256") != actual_worker_sha:
                 errors.append("NativeRuntime.json workerSHA256 does not match Contents/Helpers/NativeCoreWorker")
         if is_regular_non_symlink(macho_paths["ScriptWorker"]):
@@ -316,10 +315,10 @@ def validate_bundle(app: Path | str, mode: str, expected_team: str | None) -> di
             errors.append(f"NativeTUN.json format must be 1, got {tun_json.get('format')!r}")
         if tun_json.get("agentIdentifier") != "local.xiliu.native.runtime.development":
             errors.append(f"NativeTUN.json agentIdentifier mismatch: {tun_json.get('agentIdentifier')!r}")
-        if is_regular_non_symlink(macho_paths["native-sing-box"]):
-            actual_core_sha = sha256_file(macho_paths["native-sing-box"])
-            if tun_json.get("coreSHA256") != actual_core_sha:
-                errors.append("NativeTUN.json coreSHA256 does not match Contents/Resources/native-sing-box")
+        if is_regular_non_symlink(macho_paths["NativeCoreWorker"]):
+            actual_worker_sha = sha256_file(macho_paths["NativeCoreWorker"])
+            if tun_json.get("coreSHA256") != actual_worker_sha:
+                errors.append("NativeTUN.json coreSHA256 does not match Contents/Helpers/NativeCoreWorker")
         if mode == "signed":
             if is_regular_non_symlink(macho_paths["NativeRuntimeAgent"]):
                 if tun_json.get("agentSHA256") != sha256_file(macho_paths["NativeRuntimeAgent"]):
@@ -422,7 +421,7 @@ def validate_bundle(app: Path | str, mode: str, expected_team: str | None) -> di
 
     if mode == "signed":
         if tun_json is not None:
-            for tun_key, comp_key in (("coreCDHash", "native-sing-box"), ("agentCDHash", "NativeRuntimeAgent"), ("helperCDHash", "NativeTUNHelper")):
+            for tun_key, comp_key in (("coreCDHash", "NativeCoreWorker"), ("agentCDHash", "NativeRuntimeAgent"), ("helperCDHash", "NativeTUNHelper")):
                 actual_cdhash = components.get(comp_key, {}).get("codesign", {}).get("cdhash")
                 if not actual_cdhash or tun_json.get(tun_key) != actual_cdhash:
                     errors.append(f"NativeTUN.json {tun_key}={tun_json.get(tun_key)!r} != {comp_key} CDHash {actual_cdhash!r}")
@@ -444,7 +443,6 @@ def validate_bundle(app: Path | str, mode: str, expected_team: str | None) -> di
 
             policy_components = policy_json.get("components")
             expected_policy_layout = {
-                "core": ("Contents/Resources/native-sing-box", "local.xiliu.native.core", "native-sing-box"),
                 "coreworker": ("Contents/Helpers/NativeCoreWorker", "local.xiliu.native.coreworker", "NativeCoreWorker"),
                 "agent": ("Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent", "local.xiliu.native.runtime.development", "NativeRuntimeAgent"),
                 "helper": ("Contents/Library/LaunchServices/NativeTUNHelper", "local.xiliu.native.tunhelper", "NativeTUNHelper"),

@@ -239,7 +239,12 @@ package actor NativeToolOwner {
         if invocation.kind == .tls { guard (1...1200).contains(invocation.months) else { throw NativeRuntimeFailure("toolOptions", "TLS 有效月份需介於 1 與 1200") } }
     }
     private func arguments(_ invocation: NativeToolInvocation, cwd: URL) throws -> [String] {
-        var args = ["--disable-color"] + invocation.kind.rawValue.split(separator: " ").map(String.init)
+        var args: [String] = []
+        let binaryName = core.binary.lastPathComponent
+        if binaryName == "NativeCoreWorker" || binaryName.hasPrefix("NativeCoreWorker-") {
+            args += ["--mode", "cli"]
+        }
+        args += ["--disable-color"] + invocation.kind.rawValue.split(separator: " ").map(String.init)
         let primary = invocation.inputs.filter { !isAsset($0.role) }
         if invocation.kind.multipleInputs {
             for path in invocation.configFiles { args += ["-c", cwd.appendingPathComponent(path).path] }

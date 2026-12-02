@@ -131,12 +131,12 @@ static NSDictionary *trustInstallationCached(
  if(![agent isKindOfClass:NSString.class] || ![agent hasPrefix:@"local.xiliu.native.runtime."])return nil;
  NSMutableDictionary *layouts=[@{
   @"app":@[@"Xiliu.app/Contents/MacOS/XiliuApp",@"local.xiliu.app.native.development"],
-  @"core":@[@"Xiliu.app/Contents/Resources/native-sing-box",@"local.xiliu.native.core"],
+  @"coreworker":@[[@"Xiliu.app/Contents/" stringByAppendingString:workerRelative],@"local.xiliu.native.coreworker"],
   @"agent":@[@"Xiliu.app/Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent",agent],
   @"helper":@[@"Xiliu.app/Contents/Library/LaunchServices/NativeTUNHelper",@"local.xiliu.native.tunhelper"]
  } mutableCopy];
- if([components objectForKey:@"coreworker"]) {
-  layouts[@"coreworker"]=@[[@"Xiliu.app/Contents/" stringByAppendingString:workerRelative],@"local.xiliu.native.coreworker"];
+ if([components objectForKey:@"core"]) {
+  layouts[@"core"]=@[@"Xiliu.app/Contents/Resources/native-sing-box",@"local.xiliu.native.core"];
  }
  if(![[NSSet setWithArray:components.allKeys] isEqualToSet:[NSSet setWithArray:layouts.allKeys]])return nil;
  NSMutableSet<NSString *> *verifiedComponentPaths=[NSMutableSet setWithCapacity:layouts.count];
@@ -175,10 +175,10 @@ static BOOL installationRoleFromManifest(NSDictionary *manifest,NSString *worker
  if(!manifest)return NO;
  NSString *role=nil;
  if(same(relative,@"MacOS/XiliuApp"))role=@"app";
- else if(same(relative,@"Resources/native-sing-box"))role=@"core";
+ else if(same(relative,workerRelative))role=@"coreworker";
  else if(same(relative,@"XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent"))role=@"agent";
  else if(same(relative,@"Library/LaunchServices/NativeTUNHelper"))role=@"helper";
- else if(same(relative,workerRelative))role=@"coreworker";
+ else if(same(relative,@"Resources/native-sing-box"))role=@"core";
  if(!role)return NO;
  NSDictionary *component=manifest[@"components"][role];
  NSString *path=[@"Xiliu.app/Contents/" stringByAppendingString:relative];

@@ -392,12 +392,12 @@ def main() -> None:
 
     relative = {
         "app": "Contents/MacOS/XiliuApp",
-        "core": "Contents/Resources/native-sing-box",
+        "coreworker": "Contents/Helpers/NativeCoreWorker",
         "agent": "Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent",
         "helper": "Contents/Library/LaunchServices/NativeTUNHelper",
     }
-    if (app / "Contents/Helpers/NativeCoreWorker").is_file():
-        relative["coreworker"] = "Contents/Helpers/NativeCoreWorker"
+    if not (app / "Contents/Helpers/NativeCoreWorker").is_file():
+        raise ValueError("Missing required unified NativeCoreWorker at Contents/Helpers/NativeCoreWorker")
     identities = {}
     for name, rel in relative.items():
         inspected = dict(identity(app / rel, args.signing_mode, args.expected_team))

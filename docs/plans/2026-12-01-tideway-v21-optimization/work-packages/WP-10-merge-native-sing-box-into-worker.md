@@ -8,7 +8,7 @@
 | **下游依賴 (Downstream)** | `WP-11`（Swift 編譯旗標與 strip）、`WP-12`（`.pkg` `pbzx` 與 AFSC）、`WP-13`（回歸測試）、`WP-14`（全面更名 Tideway） |
 | **執行分支 (Branch)** | `feat/tideway-v21-upgrade` |
 | **標準提交訊息 (Commit Message)** | `refactor(core): merge native-sing-box CLI into NativeCoreWorker --mode cli` |
-| **目前狀態 (Status)** | `PENDING` |
+| **目前狀態 (Status)** | `DONE_REMOTE` |
 
 ---
 

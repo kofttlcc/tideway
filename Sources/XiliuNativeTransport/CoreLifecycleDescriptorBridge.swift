@@ -2,8 +2,8 @@ import Foundation
 import TidewayTUNCore
 
 extension CoreLifecycleCoordinator {
-    /// Performs pre-flight configuration check. Uses `Helpers/NativeCoreWorker --mode check`
-    /// when bundled and verified; otherwise uses `NativeCoreProcess` on `Resources/native-sing-box`.
+    /// Performs pre-flight configuration check via `Helpers/NativeCoreWorker --mode check`
+    /// when bundled and verified; falls back to `corePin` (pointing to the unified worker or test stub) if `resolveWorkerPin` returns `nil`.
     package func preflightCheck(
         operationID: UUID,
         bytes: Data,

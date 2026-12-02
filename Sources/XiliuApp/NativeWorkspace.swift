@@ -68,7 +68,7 @@ struct NativeDataRestoreMapping: Codable, Sendable {
                 id: manifest.distribution ?? "sing-box-\(manifest.coreVersion)",
                 title: "sing-box \(manifest.coreVersion)",
                 origin: "runtime-client",
-                corePath: "Resources/native-sing-box",
+                corePath: "Helpers/NativeCoreWorker",
                 manifest: manifest,
                 upstreamCommit: manifest.coreBuild
             )

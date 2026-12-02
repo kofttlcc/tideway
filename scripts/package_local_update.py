@@ -32,7 +32,7 @@ DAEMON = "/Library/LaunchDaemons/" + SERVICE + ".plist"
 RELEASE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$")
 RELATIVE = {
     "app": "Contents/MacOS/XiliuApp",
-    "core": "Contents/Resources/native-sing-box",
+    "coreworker": "Contents/Helpers/NativeCoreWorker",
     "agent": "Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent",
     "helper": "Contents/Library/LaunchServices/NativeTUNHelper",
 }
@@ -167,11 +167,8 @@ def validate_final_pins(package: dict, expected: dict, app: Path, mode: str = "a
     if "App" in package:
         require(package.get("App") == str(app), "final package App path mismatch")
     layouts = dict(RELATIVE)
-    if (app / "Contents/Helpers/NativeCoreWorker").is_file() or "worker" in identities:
-        layouts["worker"] = "Contents/Helpers/NativeCoreWorker"
-    if "scriptWorker" in identities or (app / "Contents/Resources/ScriptWorker.app/Contents/MacOS/ScriptWorker").is_file():
-        if "worker" not in layouts and "scriptWorker" in identities:
-            layouts["scriptWorker"] = "Contents/Resources/ScriptWorker.app/Contents/MacOS/ScriptWorker"
+    if "scriptWorker" in identities:
+        layouts["scriptWorker"] = "Contents/Resources/ScriptWorker.app/Contents/MacOS/ScriptWorker"
     for key in list(layouts):
         require(key in identities, f"missing component identity {key}")
     for name, relative in layouts.items():
@@ -188,7 +185,7 @@ def validate_final_pins(package: dict, expected: dict, app: Path, mode: str = "a
         if mode == "development":
             require(pin.get("mode") == mode and pin.get("team") == team, "mixed signing policy in final package")
     require(identities["app"].get("identifier") == "local.xiliu.app.native.development", "fixed App identifier")
-    require(identities["core"].get("identifier") == "local.xiliu.native.core", "fixed core identifier")
+    require(identities["coreworker"].get("identifier") == "local.xiliu.native.coreworker", "fixed coreworker identifier")
     require(identities["helper"].get("identifier") == SERVICE, "fixed helper identifier")
     if "agent" in expected and expected["agent"].get("identifier"):
         require(identities["agent"]["identifier"] == expected["agent"]["identifier"], "mandatory agent identifier mismatch")
@@ -198,16 +195,19 @@ def validate_final_pins(package: dict, expected: dict, app: Path, mode: str = "a
 
 
 def validate_runtime(runtime: dict, tun: dict, identities: dict, product_core: dict) -> None:
-    require(runtime.get("coreSHA256") == identities["core"]["sha256"], "runtime coreSHA256 differs from packaged core")
+    require(runtime.get("coreSHA256") == identities["coreworker"]["sha256"], "runtime coreSHA256 differs from packaged NativeCoreWorker")
+    require(runtime.get("workerSHA256") == identities["coreworker"]["sha256"], "runtime workerSHA256 differs from packaged NativeCoreWorker")
     require(runtime.get("coreOriginalSHA256") == product_core["coreSHA256"], "runtime coreOriginalSHA256 differs from Vendor/product-core.json")
     require(runtime.get("serviceName") == identities["agent"]["identifier"], "runtime agent identifier mismatch")
     require(runtime.get("coreVersion") == product_core["baseVersion"], "runtime coreVersion differs from Vendor/product-core.json")
-    require(runtime.get("adapterVersion") == "native-executable-1" and runtime.get("fixtureMode") is False, "ordinary native runtime profile required")
+    require(runtime.get("adapterVersion") == "native-executable-1" and runtime.get("fixtureMode") in (None, False), "ordinary native runtime profile required")
     require(tun.get("format") == 1 and tun.get("agentIdentifier") == identities["agent"]["identifier"], "TUN metadata identity mismatch")
-    for name in ["core", "agent", "helper"]:
+    require(
+        tun.get("coreSHA256") == identities["coreworker"]["sha256"] and tun.get("coreCDHash") == identities["coreworker"]["cdhash"],
+        "TUN coreworker pairing changed",
+    )
+    for name in ["agent", "helper"]:
         require(tun.get(name + "SHA256") == identities[name]["sha256"] and tun.get(name + "CDHash") == identities[name]["cdhash"], f"TUN {name} pairing changed")
-    if "worker" in identities and "workerSHA256" in tun:
-        require(tun.get("workerSHA256") == identities["worker"]["sha256"] and tun.get("workerCDHash") == identities["worker"]["cdhash"], "TUN worker pairing changed")
 
 
 def run(*arguments: str) -> str:

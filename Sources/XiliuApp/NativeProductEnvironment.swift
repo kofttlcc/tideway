@@ -224,8 +224,7 @@ enum NativeProductEnvironment {
            let selected = registry.entries.first(where: { $0.id == registry.defaultID }) ?? registry.entries.first {
             paths.append(contents.appendingPathComponent(selected.corePath))
         }
-        paths.append(contents.appendingPathComponent("Resources/native-sing-box"))
-        paths.append(contents.appendingPathComponent("Resources/sing-box"))
+        paths.append(contents.appendingPathComponent("Helpers/NativeCoreWorker"))
         for candidate in paths {
             let resolved = candidate.standardizedFileURL
             guard fm.isExecutableFile(atPath: resolved.path),

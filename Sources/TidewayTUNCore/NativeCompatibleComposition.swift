@@ -72,13 +72,13 @@ package struct NativeCompatibleRegistry: Codable, Sendable {
             }
             return registry
         }
-        let candidateRelativePaths = ["Resources/native-sing-box", "Resources/sing-box"]
+        let candidateRelativePaths = ["Helpers/NativeCoreWorker"]
         guard let corePath = candidateRelativePaths.first(where: {
             FileManager.default.fileExists(atPath: contents.appendingPathComponent($0).path)
         }) else { return nil }
         let coreBinary = contents.appendingPathComponent(corePath)
         if !skipCoreBinaryInspect {
-            _ = try NativeCodePin.inspect(coreBinary, expectedSHA256: baseline.coreSHA256)
+            _ = try NativeCodePin.inspect(coreBinary, expectedSHA256: baseline.workerSHA256 ?? baseline.coreSHA256)
         }
         let defaultID = baseline.distribution ?? "sing-box-\(baseline.coreVersion)"
         let entry = NativeCompatibleComposition(

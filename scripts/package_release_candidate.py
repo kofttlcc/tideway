@@ -75,14 +75,18 @@ def load_verified_vendor_and_catalog() -> tuple[dict, Path, Path, Path, dict[str
     if core_meta.get("schema") != 1 or not str(core_meta.get("baseVersion", "")).startswith("1.14."):
         raise ValueError(f"Unsupported Vendor/product-core.json schema or version: {core_meta!r}")
 
-    core_bin = ensure_regular_non_symlink(ROOT / core_meta["corePath"], core_meta["coreSHA256"])
     worker_bin = ensure_regular_non_symlink(ROOT / core_meta["workerPath"], core_meta["workerSHA256"])
+    core_bin = (
+        worker_bin
+        if core_meta["corePath"] == core_meta["workerPath"] and core_meta["coreSHA256"] == core_meta["workerSHA256"]
+        else ensure_regular_non_symlink(ROOT / core_meta["corePath"], core_meta["coreSHA256"])
+    )
     receipt_file = ensure_regular_non_symlink(ROOT / core_meta["buildReceiptPath"], core_meta["buildReceiptSHA256"])
     receipt_json = json.loads(receipt_file.read_text(encoding="utf-8"))
-    if receipt_json.get("singBox", {}).get("sha256") != core_meta["coreSHA256"]:
-        raise ValueError("Vendor build-receipt.json singBox.sha256 differs from product-core.json")
     if receipt_json.get("nativeCoreWorker", {}).get("sha256") != core_meta["workerSHA256"]:
         raise ValueError("Vendor build-receipt.json nativeCoreWorker.sha256 differs from product-core.json")
+    if receipt_json.get("singBox", {}).get("sha256") not in (None, core_meta["coreSHA256"], core_meta["workerSHA256"]):
+        raise ValueError("Vendor build-receipt.json singBox.sha256 differs from product-core.json")
 
     assets: dict[str, Path] = {}
     for asset_name, entry in core_meta.get("assets", {}).items():
@@ -298,14 +302,12 @@ def build_candidate(
     dst_helper = contents / "Library/LaunchServices/NativeTUNHelper"
     dst_agent_bin = contents / "XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent"
     dst_sw_bin = resources / "ScriptWorker.app/Contents/MacOS/ScriptWorker"
-    dst_core = resources / "native-sing-box"
 
     copy_regular(prod_app, dst_app_bin, 0o755)
     copy_regular(worker_bin, dst_coreworker, 0o755)
     copy_regular(prod_helper, dst_helper, 0o755)
     copy_regular(prod_agent, dst_agent_bin, 0o755)
     copy_regular(prod_scriptworker, dst_sw_bin, 0o755)
-    copy_regular(core_bin, dst_core, 0o755)
 
     copy_regular(daemon_plist_src, contents / "Library/LaunchDaemons/local.xiliu.native.tunhelper.plist", 0o644)
     copy_regular(agent_plist_src, contents / "Library/LaunchAgents/local.xiliu.native.runtime.development.plist", 0o644)
@@ -333,19 +335,18 @@ def build_candidate(
         encoding="utf-8",
     )
 
-    executable_files = {dst_app_bin, dst_coreworker, dst_helper, dst_agent_bin, dst_sw_bin, dst_core}
+    executable_files = {dst_app_bin, dst_coreworker, dst_helper, dst_agent_bin, dst_sw_bin}
     normalize_permissions(app_path, executable_files)
 
-    # Inside-out ad-hoc codesign for the 5 inner binaries/sub-bundles (never touches private keys)
+    # Inside-out ad-hoc codesign for the 4 inner binaries/sub-bundles (never touches private keys)
     _sw_cdhash = codesign_adhoc(resources / "ScriptWorker.app", "local.xiliu.scriptworker", sw_ent)
-    core_cdhash = codesign_adhoc(dst_core, "local.xiliu.native.core", min_ent)
-    _coreworker_cdhash = codesign_adhoc(dst_coreworker, "local.xiliu.native.coreworker", min_ent)
+    coreworker_cdhash = codesign_adhoc(dst_coreworker, "local.xiliu.native.coreworker", min_ent)
     helper_cdhash = codesign_adhoc(dst_helper, "local.xiliu.native.tunhelper", min_ent)
     agent_cdhash = codesign_adhoc(contents / "XPCServices/NativeRuntimeAgent.xpc", "local.xiliu.native.runtime.development", min_ent)
 
     schema_sha = sha256_file(resources / "Catalog/sing-box.schema.json")
-    packaged_core_sha = sha256_file(dst_core)
     packaged_worker_sha = sha256_file(dst_coreworker)
+    packaged_core_sha = packaged_worker_sha
     packaged_sw_sha = sha256_file(dst_sw_bin)
     packaged_agent_sha = sha256_file(dst_agent_bin)
     packaged_helper_sha = sha256_file(dst_helper)
@@ -353,7 +354,7 @@ def build_candidate(
     runtime_manifest = {
         "serviceName": "local.xiliu.native.runtime.development",
         "distribution": core_meta["distribution"],
-        "coreOriginalSHA256": core_meta["coreSHA256"],
+        "coreOriginalSHA256": core_meta["workerSHA256"],
         "coreSHA256": packaged_core_sha,
         "workerOriginalSHA256": core_meta["workerSHA256"],
         "workerSHA256": packaged_worker_sha,
@@ -371,8 +372,8 @@ def build_candidate(
 
     tun_manifest = {
         "format": 1,
-        "coreSHA256": packaged_core_sha,
-        "coreCDHash": core_cdhash,
+        "coreSHA256": packaged_worker_sha,
+        "coreCDHash": coreworker_cdhash,
         "agentSHA256": packaged_agent_sha,
         "agentCDHash": agent_cdhash,
         "agentIdentifier": "local.xiliu.native.runtime.development",
@@ -411,7 +412,6 @@ def build_candidate(
             "NativeRuntimeAgent": {"sha256": packaged_agent_sha, "bytes": dst_agent_bin.stat().st_size},
             "NativeTUNHelper": {"sha256": packaged_helper_sha, "bytes": dst_helper.stat().st_size},
             "NativeCoreWorker": {"sha256": packaged_worker_sha, "bytes": dst_coreworker.stat().st_size},
-            "native-sing-box": {"sha256": packaged_core_sha, "bytes": dst_core.stat().st_size},
             "ScriptWorker": {"sha256": packaged_sw_sha, "bytes": dst_sw_bin.stat().st_size},
         },
         "localInstallPreparation": local_prep,

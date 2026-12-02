@@ -49,7 +49,6 @@ package enum NativeSigningPolicy {
         case "XiliuApp": expectedID = NativeTUNPackage.appID
         case "NativeRuntimeAgent": expectedID = "local.xiliu.native.runtime.development"
         case "NativeTUNHelper": expectedID = NativeTUNPackage.service
-        case "native-sing-box", "sing-box": expectedID = "local.xiliu.native.core"
         case "NativeCoreWorker": expectedID = "local.xiliu.native.coreworker"
         case "ScriptWorker": expectedID = "local.xiliu.scriptworker"
         default: throw NativeRuntimeFailure("signingIdentifier", "開發元件沒有已核定 identifier")
@@ -89,13 +88,14 @@ package enum NativeSigningPolicy {
         }
         let value = try JSONDecoder().decode(Sealed.self, from: Data(contentsOf: path))
         try validate(.init(mode: value.mode, team: value.team))
-        guard value.format == 1, let core = value.components["core"], core.path == "Contents/Resources/native-sing-box",
-              core.identifier == "local.xiliu.native.core" else {
-            throw NativeRuntimeFailure("signingPinsInvalid", "開發信任清單格式／核心路徑不符")
+        guard value.format == 1,
+              let worker = value.components["coreworker"],
+              worker.path == "Contents/Helpers/NativeCoreWorker",
+              worker.identifier == "local.xiliu.native.coreworker" else {
+            throw NativeRuntimeFailure("signingPinsInvalid", "開發信任清單格式／核心 worker 路徑不符")
         }
         _ = try NativeCodePin.inspect(contents.appendingPathComponent("MacOS/XiliuApp"))
         var layouts: [String: (String, String)] = [
-            "core": ("Contents/Resources/native-sing-box", "local.xiliu.native.core"),
             "coreworker": ("Contents/Helpers/NativeCoreWorker", "local.xiliu.native.coreworker"),
             "agent": ("Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent", "local.xiliu.native.runtime.development"),
             "helper": ("Contents/Library/LaunchServices/NativeTUNHelper", NativeTUNPackage.service),
@@ -115,7 +115,7 @@ package enum NativeSigningPolicy {
                 }
             }
         }
-        guard Set(["core", "agent", "helper"]).isSubset(of: Set(value.components.keys)) else {
+        guard Set(["coreworker", "agent", "helper"]).isSubset(of: Set(value.components.keys)) else {
             throw NativeRuntimeFailure("signingPinsInvalid", "開發清單缺少必要元件")
         }
         for (name, component) in value.components {

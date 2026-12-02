@@ -50,7 +50,7 @@ package struct NativeTUNPackage:Codable,Sendable {
     }
     private func authenticateWithPins(_ contents:URL)throws->(team:String,pins:[NativeCodePin]) {
         let team=try Self.team(contents.deletingLastPathComponent(),identifier:Self.appID)
-        let members=[("Resources/native-sing-box","local.xiliu.native.core",coreSHA256,coreCDHash),("XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent",agentIdentifier,agentSHA256,agentCDHash),("Library/LaunchServices/NativeTUNHelper",Self.service,helperSHA256,helperCDHash)]
+        let members=[("Helpers/NativeCoreWorker","local.xiliu.native.coreworker",coreSHA256,coreCDHash),("XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent",agentIdentifier,agentSHA256,agentCDHash),("Library/LaunchServices/NativeTUNHelper",Self.service,helperSHA256,helperCDHash)]
         var pins:[NativeCodePin]=[]
         for (name,id,sha,cd) in members {let path=contents.appendingPathComponent(name);_ = try Self.team(path,identifier:id,expectedTeam:team);let pin=try NativeCodePin.inspect(path,expectedSHA256:sha);guard pin.cdhash==cd else{throw NativeRuntimeFailure("tunComponentChanged","TUN 元件 CDHash 不符")};pins.append(pin)}
         return (team,pins)
@@ -95,14 +95,14 @@ package struct NativeTUNPackage:Codable,Sendable {
                 throw NativeRuntimeFailure("localStateUnsafe", "本機狀態葉須為 root-only 0700")
             }
             return try NativeLocalInstallation.inspectComponent(
-                contents.appendingPathComponent("Resources/native-sing-box"),
-                identifier: "local.xiliu.native.core",
+                contents.appendingPathComponent("Helpers/NativeCoreWorker"),
+                identifier: "local.xiliu.native.coreworker",
                 sha256: coreSHA256,
                 cdhash: coreCDHash
             )
         }
         _ = try authenticate(contents)
-        let source=contents.appendingPathComponent("Resources/native-sing-box"),destination=root.appendingPathComponent("core-"+coreSHA256)
+        let source=contents.appendingPathComponent("Helpers/NativeCoreWorker"),destination=root.appendingPathComponent("core-"+coreSHA256)
         if !FileManager.default.fileExists(atPath:destination.path) {
             let input=open(source.path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);guard input>=0 else{throw NativeRuntimeFailure("coreUnavailable","固定核心無法開啟")};defer{close(input)}
             var value=stat();guard fstat(input,&value)==0,value.st_mode&S_IFMT==S_IFREG,value.st_size>0,value.st_size<256*1024*1024 else{throw NativeRuntimeFailure("coreShape","固定核心檔案型態不符")}
