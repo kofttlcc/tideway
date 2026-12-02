@@ -458,10 +458,17 @@ def main() -> None:
             staged_products.mkdir(parents=True)
             for name, src in product_sources.items():
                 clone_file(src, staged_products / name, mode=0o755)
+            staging_team = os.environ.get("TIDEWAY_DEVELOPMENT_TEAM", "").strip()
+            if not staging_team:
+                xcconfig = ROOT / "Packaging/AppleDevelopment/Team.xcconfig"
+                if xcconfig.is_file():
+                    m = re.search(r"^\s*DEVELOPMENT_TEAM\s*=\s*([A-Z0-9]{10})\b", xcconfig.read_text(encoding="utf-8", errors="ignore"), re.MULTILINE)
+                    if m:
+                        staging_team = m.group(1)
             module.build_candidate(
                 products_dir=staged_products,
                 destination=candidate_stage,
-                expected_team="6358D94W6V",
+                expected_team=staging_team or "LOCALADHOC",
                 release=release,
                 previous_release="current",
             )

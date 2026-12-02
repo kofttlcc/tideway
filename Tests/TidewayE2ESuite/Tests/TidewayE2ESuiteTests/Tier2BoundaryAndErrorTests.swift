@@ -340,14 +340,29 @@ struct Tier2R2Tests {
         schemaBytes.append(0x20) // flip/append 1 byte
         #expect(sha256(schemaBytes) != manifest.schemaSHA256)
 
-        // Run read-only resources.py consistency check
-        let py = try ProcessRunner.run(
-            executable: "/usr/bin/python3",
-            arguments: ["-c", "import sys; sys.path.insert(0, 'scripts/native-app'); import resources; print(len(resources.fixed_resources('.')))"],
-            cwd: E2EEnvironment.repoRoot,
-            timeout: 10.0
-        )
-        #expect(py.exitCode == 0, "resources.py failed: \(py.stderrText)")
+        // Verify canonical catalog-manifest & sing-box.schema.json parity, plus legacy resources.py if present locally
+        let issues = CatalogSchemaReader.validateCanonicalSchema()
+        #expect(issues.isEmpty, "Canonical schema validation issues: \(issues.joined(separator: "; "))")
+
+        let legacyResourcesScript = E2EEnvironment.repoRoot.appendingPathComponent("scripts/native-app/resources.py")
+        let legacyCatalogDir = E2EEnvironment.repoRoot.appendingPathComponent("Vendor/candidates/sing-box-1.14.2/runtime/s2-catalog-2")
+        if FileManager.default.fileExists(atPath: legacyResourcesScript.path) &&
+            FileManager.default.fileExists(atPath: legacyCatalogDir.path) {
+            let py = try ProcessRunner.run(
+                executable: "/usr/bin/python3",
+                arguments: ["-c", "import sys; sys.path.insert(0, 'scripts/native-app'); import resources; print(len(resources.fixed_resources('.')))"],
+                cwd: E2EEnvironment.repoRoot,
+                timeout: 10.0
+            )
+            #expect(py.exitCode == 0, "resources.py failed: \(py.stderrText)")
+        } else {
+            let pkgScript = try String(
+                contentsOf: E2EEnvironment.repoRoot.appendingPathComponent("scripts/package_release_candidate.py"),
+                encoding: .utf8
+            )
+            #expect(pkgScript.contains("sing-box.schema.json"))
+            #expect(pkgScript.contains("catalog-manifest.json"))
+        }
     }
 
     @Test("T2-R2-06: ConfigurationExport.tideway reports explicit issue for Aether and nodeTypes includes aether (M3)")

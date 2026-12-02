@@ -456,11 +456,23 @@ def build_candidate(
     }
 
 
+def _resolve_default_team() -> str:
+    env_team = os.environ.get("TIDEWAY_DEVELOPMENT_TEAM", "").strip()
+    if env_team:
+        return env_team
+    xcconfig = ROOT / "Packaging/AppleDevelopment/Team.xcconfig"
+    if xcconfig.is_file():
+        m = re.search(r"^\s*DEVELOPMENT_TEAM\s*=\s*([A-Z0-9]{10})\b", xcconfig.read_text(encoding="utf-8", errors="ignore"), re.MULTILINE)
+        if m:
+            return m.group(1)
+    return ""
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--products", default=str(ROOT / ".build/release"))
     parser.add_argument("--destination", default=str(ROOT / ".build/release-candidate"))
-    parser.add_argument("--expected-team", default="6358D94W6V")
+    parser.add_argument("--expected-team", default=_resolve_default_team())
     parser.add_argument("--release", default="1.14.2-local-20261123-tideway")
     parser.add_argument("--previous-release", default="current")
     parser.add_argument("--app-version", default=DEFAULT_APP_VERSION)

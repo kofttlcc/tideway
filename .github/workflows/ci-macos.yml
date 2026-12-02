@@ -1,0 +1,184 @@
+name: Tideway CI (Free-Tier Apple Silicon macOS)
+
+on:
+  push:
+    branches:
+      - main
+      - 'feat/**'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: 'Pinned Apple Silicon macOS runner image (standard free tier: 3 vCPU, 7 GB RAM, 14 GB SSD)'
+        required: false
+        default: 'macos-15'
+        type: choice
+        options:
+          - macos-15
+          - macos-26
+      run_mode:
+        description: 'Test scope to execute on macOS'
+        required: false
+        default: 'full'
+        type: choice
+        options:
+          - full
+          - go-only
+
+concurrency:
+  group: tideway-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  static-verify:
+    name: Static Gate (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Run cross-platform static verification gate
+        run: python3 scripts/remote_static_verify.py --post-rebrand
+
+      - name: Dry-run CI Go module preparation
+        run: python3 scripts/prepare_ci_go_modules.py --check
+
+  go-core-build-and-test:
+    name: Go Core Tests & Build (macOS Apple Silicon)
+    if: github.event_name == 'workflow_dispatch'
+    needs: static-verify
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
+    timeout-minutes: 25
+    steps:
+      - name: Reclaim runner disk space for 14 GB SSD ceiling
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/local/share/dotnet "$HOME/.ghcup" /Library/Frameworks/Mono.framework 2>/dev/null || true
+          xcrun simctl delete unavailable 2>/dev/null || true
+          brew cleanup --prune=all 2>/dev/null || true
+          df -h /
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Go toolchain (>= 1.25.5)
+        uses: actions/setup-go@v5
+        with:
+          go-version: '^1.25.5'
+          cache: false
+
+      - name: Cache Go module downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/go/pkg/mod
+          key: tideway-gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('NativeCoreWorker/go.sum', 'NativeCoreWorker/go.mod') }}
+          restore-keys: |
+            tideway-gomod-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Prepare Go modules for online CI (preserving all 7 in-repo dependencies)
+        run: python3 scripts/prepare_ci_go_modules.py --apply
+
+      - name: Run full NativeCoreWorker Go unit tests
+        env:
+          CGO_ENABLED: '1'
+          GOMEMLIMIT: '4GiB'
+        run: |
+          cd NativeCoreWorker
+          go mod download
+          go test -p 2 -v -tags 'with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme,with_clash_api,with_tailscale,with_naive_outbound,badlinkname,tfogo_checklinkname0' ./...
+
+      - name: Build unified NativeCoreWorker and standalone test sing-box
+        env:
+          GOMEMLIMIT: '4GiB'
+          TIDEWAY_SCRATCH_ROOT: /tmp/tideway-shared-scratch
+        run: |
+          python3 scripts/build_patched_core.py --online --legacy-standalone-sing-box --update-product-core
+          ls -lh Vendor/tideway-core-1.14.2/
+          df -h /
+
+      - name: Upload compiled Go core artifacts for Swift test stage
+        if: ${{ inputs.run_mode != 'go-only' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tideway-go-core-arm64
+          retention-days: 1
+          path: |
+            Vendor/tideway-core-1.14.2/
+            Vendor/product-core.json
+
+  swift-unit-and-e2e-tests:
+    name: Swift Unit & E2E Suites (macOS Apple Silicon)
+    if: github.event_name == 'workflow_dispatch' && inputs.run_mode != 'go-only'
+    needs: go-core-build-and-test
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
+    timeout-minutes: 35
+    steps:
+      - name: Reclaim runner disk space for 14 GB SSD ceiling
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/local/share/dotnet "$HOME/.ghcup" /Library/Frameworks/Mono.framework 2>/dev/null || true
+          xcrun simctl delete unavailable 2>/dev/null || true
+          brew cleanup --prune=all 2>/dev/null || true
+          df -h /
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Download Go core artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: tideway-go-core-arm64
+          path: .
+
+      - name: Prepare CI scratch lock wrapper and executable permissions
+        run: |
+          chmod +x Vendor/tideway-core-1.14.2/NativeCoreWorker Vendor/tideway-core-1.14.2/sing-box
+          mkdir -p /tmp/tideway-shared-scratch .backups
+          cat <<'EOF' > /tmp/tideway-shared-scratch/with_build_lock.sh
+          #!/bin/bash
+          set -euo pipefail
+          exec "$@"
+          EOF
+          chmod +x /tmp/tideway-shared-scratch/with_build_lock.sh
+          swift --version
+          xcodebuild -version
+
+      - name: Build ScriptWorker helper for sandboxed script tests
+        run: |
+          swift build --package-path . --product ScriptWorker --scratch-path /tmp/tideway-shared-scratch/scratch -j 2
+
+      - name: Run all Swift unit test targets
+        env:
+          TIDEWAY_SCRIPT_WORKER_PATH: /tmp/tideway-shared-scratch/scratch/debug/ScriptWorker
+        run: |
+          swift test --package-path . --scratch-path /tmp/tideway-shared-scratch/spm-overhaul --no-parallel -j 2
+
+      - name: Run TidewayE2ESuite (strict mode)
+        env:
+          TIDEWAY_E2E_STRICT: '1'
+          TIDEWAY_SCRIPT_WORKER_PATH: /tmp/tideway-shared-scratch/scratch/debug/ScriptWorker
+        run: |
+          swift test --package-path Tests/TidewayE2ESuite --scratch-path /tmp/tideway-shared-scratch/e2e-scratch --no-parallel -j 2
+
+      - name: Run Overhaul E2E verifier (synthetic stock + APFS st_dev boundary)
+        env:
+          TIDEWAY_E2E_STRICT: '1'
+          TIDEWAY_SCRIPT_WORKER_PATH: /tmp/tideway-shared-scratch/scratch/debug/ScriptWorker
+        run: |
+          python3 scripts/verify_tideway_overhaul_e2e.py --milestone m4 --synthetic-stock --strict-e2e
+
+      - name: Report final disk usage
+        if: always()
+        run: df -h /

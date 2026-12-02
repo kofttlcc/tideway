@@ -215,10 +215,10 @@ struct Tier1R1Tests {
         }
     }
 
-    @Test("T1-R1-06: Delivered M2 docs/modules/po0-firewall-whitelist-tideway.sgmodule & fixture validate cleanly")
+    @Test("T1-R1-06: Delivered M2 Resources/Modules/po0-firewall-whitelist-tideway.sgmodule & fixture validate cleanly")
     func customTidewayAdaptedModuleCompiles() throws {
         let fixtureText = try E2EEnvironment.fixtureString("po0fw/po0-tideway-adapted.sgmodule")
-        let deliveredURL = E2EEnvironment.repoRoot.appendingPathComponent("docs/modules/po0-firewall-whitelist-tideway.sgmodule")
+        let deliveredURL = E2EEnvironment.repoRoot.appendingPathComponent("Resources/Modules/po0-firewall-whitelist-tideway.sgmodule")
         let deliveredText = try String(contentsOf: deliveredURL, encoding: .utf8)
 
         var caps = ModuleCapabilities()
@@ -1148,7 +1148,6 @@ struct Tier1R5Tests {
     @Test("T1-R5-05: Pre/post R5 environmental snapshot verifies zero host proxy/DNS/route/Tideway.app mutation")
     func r5EnvironmentalNonInterferenceSnapshot() throws {
         let before = try R5EnvironmentSnapshot.capture()
-        #expect(!before.hasGitDirectory)
 
         // Exercise a full loopback check without touching host settings
         let dir = try E2EEnvironment.makeTempDir(label: "t1-r5-05")

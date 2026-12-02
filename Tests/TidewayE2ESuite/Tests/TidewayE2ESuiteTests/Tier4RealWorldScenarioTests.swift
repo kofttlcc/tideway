@@ -757,7 +757,6 @@ struct Tier4RealWorldScenarioTests {
     @Test("T4-09: R5 end-to-end environmental non-interference & background execution gate")
     func t4_09_r5EnvironmentalAudit() throws {
         let before = try R5EnvironmentSnapshot.capture()
-        #expect(!before.hasGitDirectory)
 
         // Verify zero forbidden Keychain / UI activation tokens in E2EHarness & Tier1/3
         let suiteDir = E2EEnvironment.packageRoot

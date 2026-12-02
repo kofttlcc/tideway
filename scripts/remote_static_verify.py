@@ -28,7 +28,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SKIP_DIRS = {".git", ".build", ".backups", "_cold_archive_20261114", "go-modules", "evidence", "__pycache__"}
+SKIP_DIRS = {".git", ".build", ".backups", "_cold_archive_20261114", "_local_only", "go-modules", "evidence", "__pycache__"}
 
 HEADLESS_SOURCE_TARGETS = {
     "NativeRuntimeAgent",
@@ -49,6 +49,7 @@ HEADLESS_SOURCE_TARGETS = {
 FORBIDDEN_GUI_IMPORTS_RE = re.compile(r"^\s*import\s+(AppKit|SwiftUI|UserNotifications)\b", re.MULTILINE)
 FORBIDDEN_MACOS14_RE = re.compile(r"(^\s*import\s+Observation\b|@Observable\b)", re.MULTILINE)
 FORBIDDEN_LEGACY_BRAND_RE = re.compile(r"\b" + "sur" + r"ge\b", re.IGNORECASE)
+FORBIDDEN_PERSONAL_PATH_RE = re.compile(r"/Users/[A-Za-z0-9_][A-Za-z0-9._-]*/")
 XILIU_RE = re.compile(r"xiliu", re.IGNORECASE)
 
 # Explicit allowlist for --post-rebrand legacy migration shim and tests
@@ -177,6 +178,10 @@ def check_zero_legacy_brand(errors: list[str]) -> None:
             for idx, line in enumerate(text.splitlines(), 1):
                 if FORBIDDEN_LEGACY_BRAND_RE.search(line):
                     errors.append(f"Forbidden legacy brand reference at {rel}:{idx}")
+                    break
+            for idx, line in enumerate(text.splitlines(), 1):
+                if FORBIDDEN_PERSONAL_PATH_RE.search(line):
+                    errors.append(f"Hardcoded personal /Users/<name>/ path at {rel}:{idx}")
                     break
 
 

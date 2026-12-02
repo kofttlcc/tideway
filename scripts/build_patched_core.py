@@ -53,33 +53,53 @@ def ensure_inside_root(path: Path) -> Path:
     return resolved
 
 
-def go_environment() -> tuple[Path, dict[str, str]]:
+def go_environment(online: bool = False) -> tuple[Path, dict[str, str], bool]:
     goroot = ROOT / ".build/toolchains/go1.26.7/go"
-    go_bin = goroot / "bin/go"
-    if not go_bin.is_file():
-        raise FileNotFoundError(f"offline Go toolchain missing at {go_bin}")
+    bundled_go = goroot / "bin/go"
+    use_bundled = bundled_go.is_file()
+    if use_bundled:
+        go_bin = bundled_go
+    else:
+        which_go = shutil.which("go")
+        if not which_go:
+            raise FileNotFoundError(
+                f"Go toolchain missing at {bundled_go} and no `go` executable found on PATH"
+            )
+        go_bin = Path(which_go)
+
     build_dir = ROOT / ".build"
-    local_scratch = Path("/tmp/tideway-shared-scratch")
+    local_scratch = Path(os.environ.get("TIDEWAY_SCRATCH_ROOT") or "/tmp/tideway-shared-scratch")
     go_cache = Path(os.environ.get("GOCACHE") or str(local_scratch / "go-build-cache"))
     go_tmp = Path(os.environ.get("GOTMPDIR") or str(local_scratch / "go-tmp"))
     go_cache.mkdir(parents=True, exist_ok=True)
     go_tmp.mkdir(parents=True, exist_ok=True)
-    env = dict(
-        os.environ,
-        GOROOT=str(goroot),
-        PATH=f"{goroot / 'bin'}:{os.environ.get('PATH', '')}",
+
+    env = dict(os.environ)
+    if use_bundled:
+        env["GOROOT"] = str(goroot)
+        env["PATH"] = f"{goroot / 'bin'}:{os.environ.get('PATH', '')}"
+    else:
+        env.pop("GOROOT", None)
+
+    env.update(
         GOENV="off",
         GOTOOLCHAIN="local",
-        GOPROXY="off",
-        GOSUMDB="off",
         GOWORK="off",
         CGO_ENABLED="1",
         GOTELEMETRY="off",
         GOCACHE=str(go_cache),
         GOTMPDIR=str(go_tmp),
-        GOPATH=str(build_dir / "go-work"),
     )
-    return go_bin, env
+    if "GOPATH" not in env:
+        env["GOPATH"] = str(build_dir / "go-work")
+    if online:
+        env.setdefault("GOPROXY", "https://proxy.golang.org,direct")
+        env.setdefault("GOSUMDB", "sum.golang.org")
+        env.setdefault("GOMEMLIMIT", "4GiB")
+    else:
+        env["GOPROXY"] = "off"
+        env["GOSUMDB"] = "off"
+    return go_bin, env, online
 
 
 def write_notice(target: Path, version: str, team: str) -> None:
@@ -149,6 +169,11 @@ def main() -> None:
         action="store_true",
         help="Optional test-only flag to also build standalone sing-box binary (disabled by default)",
     )
+    parser.add_argument(
+        "--online",
+        action="store_true",
+        help="Allow downloading third-party Go modules via GOPROXY before compiling (auto-enabled when Vendor/go-modules/ is absent)",
+    )
     args = parser.parse_args()
 
     if args.team:
@@ -161,13 +186,23 @@ def main() -> None:
     out_dir = ensure_inside_root(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    go_bin, env = go_environment()
+    online_mode = args.online or not (ROOT / "Vendor/go-modules").is_dir()
+    go_bin, env, online_mode = go_environment(online=online_mode)
     toolchain_version = subprocess.check_output([str(go_bin), "version"], env=env, text=True).strip()
 
     sing_box_src = ROOT / "dependencies/sing-box"
     worker_src = ROOT / "NativeCoreWorker"
     worker_bin = out_dir / "NativeCoreWorker"
 
+    if online_mode:
+        # Pre-fetch modules into GOMODCACHE with proxy enabled, then compile strictly offline from cache.
+        subprocess.run([str(go_bin), "mod", "download"], cwd=worker_src, env=env, check=True, timeout=600)
+        if args.legacy_standalone_sing_box:
+            subprocess.run([str(go_bin), "mod", "download"], cwd=sing_box_src, env=env, check=True, timeout=600)
+
+    build_env = dict(env, GOPROXY="off", GOSUMDB="off")
+
+    sing_box_entry: dict[str, object] | None = None
     if args.legacy_standalone_sing_box:
         sing_box_bin = out_dir / "sing-box"
         sing_box_ldflags = (
@@ -190,11 +225,19 @@ def main() -> None:
         subprocess.run(
             [str(go_bin), *sing_box_cmd_rel[1:-2], str(sing_box_bin), "./cmd/sing-box"],
             cwd=sing_box_src,
-            env=env,
+            env=build_env,
             check=True,
             timeout=900,
         )
         sing_box_bin.chmod(0o755)
+        sb_version_out = subprocess.check_output([str(sing_box_bin), "version"], text=True, timeout=15)
+        sing_box_entry = {
+            "path": sing_box_bin.relative_to(ROOT).as_posix(),
+            "sha256": sha256_file(sing_box_bin),
+            "bytes": sing_box_bin.stat().st_size,
+            "buildCommand": sing_box_cmd_rel,
+            "versionOutput": sb_version_out.strip(),
+        }
 
     worker_ldflags_parts = [
         f"-X github.com/sagernet/sing-box/constant.Version={args.version}",
@@ -224,7 +267,7 @@ def main() -> None:
     subprocess.run(
         [str(go_bin), *worker_cmd_rel[1:-2], str(worker_bin), "./cmd/NativeCoreWorker"],
         cwd=worker_src,
-        env=env,
+        env=build_env,
         check=True,
         timeout=900,
     )
@@ -238,24 +281,28 @@ def main() -> None:
 
     assets = copy_licenses(out_dir, args.version, args.team)
 
-    receipt_path = out_dir / "build-receipt.json"
-    receipt = {
-        "schema": 2,
-        "unifiedCoreWorker": True,
-        "distribution": DISTRIBUTION,
-        "baseVersion": args.version,
-        "baseCoreCommit": COMMIT,
-        "toolchain": toolchain_version,
-        "offline": True,
-        "tags": TAGS,
-        "expectedTeam": args.team or None,
-        "singBox": {
+    if sing_box_entry is None:
+        sing_box_entry = {
             "path": worker_rel,
             "sha256": worker_sha,
             "bytes": worker_bytes,
             "buildCommand": worker_cmd_rel,
             "versionOutput": cli_version_out.strip(),
-        },
+        }
+
+    receipt_path = out_dir / "build-receipt.json"
+    receipt = {
+        "schema": 2,
+        "unifiedCoreWorker": not args.legacy_standalone_sing_box,
+        "distribution": DISTRIBUTION,
+        "baseVersion": args.version,
+        "baseCoreCommit": COMMIT,
+        "toolchain": toolchain_version,
+        "offline": True,
+        "buildMode": "online-cached" if online_mode else "offline-vendor",
+        "tags": TAGS,
+        "expectedTeam": args.team or None,
+        "singBox": sing_box_entry,
         "nativeCoreWorker": {
             "path": worker_rel,
             "sha256": worker_sha,
@@ -273,8 +320,8 @@ def main() -> None:
             "distribution": DISTRIBUTION,
             "baseVersion": args.version,
             "baseCoreCommit": COMMIT,
-            "corePath": worker_rel,
-            "coreSHA256": worker_sha,
+            "corePath": str(sing_box_entry["path"]),
+            "coreSHA256": str(sing_box_entry["sha256"]),
             "workerPath": worker_rel,
             "workerSHA256": worker_sha,
             "buildReceiptPath": receipt_path.relative_to(ROOT).as_posix(),
