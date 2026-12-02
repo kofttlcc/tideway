@@ -3,6 +3,12 @@ import Foundation
 package struct NativeAPIBinding: Codable, Sendable, Equatable {
     package let snapshotID: UUID, workerID: UUID, revision: NativeRuntimeRevision
     package let sourceDigest: String
+    package init(snapshotID: UUID, workerID: UUID, revision: NativeRuntimeRevision, sourceDigest: String) {
+        self.snapshotID = snapshotID
+        self.workerID = workerID
+        self.revision = revision
+        self.sourceDigest = sourceDigest
+    }
 }
 package struct NativeAPIChoice: Codable, Sendable, Identifiable {
     package let id: String, label: String, availability: String

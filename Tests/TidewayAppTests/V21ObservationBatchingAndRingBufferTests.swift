@@ -5,6 +5,7 @@ import TidewayTestSupport
 @testable import TidewayApp
 @testable import TidewayCore
 @testable import TidewayNativeTransport
+import TidewayTUNCore
 
 @Suite("V21 Observation Batching, >32 MiB Ring Buffer & Monotonic Sequence Stress", .serialized)
 struct V21ObservationBatchingAndRingBufferTests {
@@ -131,10 +132,21 @@ struct V21ObservationBatchingAndRingBufferTests {
     func standbyProfileAndDisconnectGuardPreventDuplicateReconnects() async {
         let observation = NativeAppObservation()
         let workerID = UUID()
+        let digest = String(repeating: "a", count: 64)
+        let revision = NativeRuntimeRevision(
+            documentID: UUID(),
+            savedRevision: 1,
+            draftGeneration: 1,
+            identityGeneration: 1,
+            sourceDigest: digest,
+            sidecarDigest: digest,
+            assetBaseDigest: digest
+        )
         let binding = NativeAPIBinding(
-            sessionID: UUID(),
+            snapshotID: UUID(),
             workerID: workerID,
-            sourceDigest: String(repeating: "a", count: 64)
+            revision: revision,
+            sourceDigest: digest
         )
 
         await observation.setStandbyMode(true, keepStatusStream: true)

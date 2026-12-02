@@ -15,6 +15,13 @@ package final class NativeCoreArbiter: @unchecked Sendable {
     package struct Observation: Codable, Sendable, Equatable {
         package let session: UUID, instance: UUID, generation: UUID
         package let backend, state: String
+        package init(session: UUID, instance: UUID, generation: UUID, backend: String, state: String) {
+            self.session = session
+            self.instance = instance
+            self.generation = generation
+            self.backend = backend
+            self.state = state
+        }
     }
     private let lock = NSLock()
     private var held: Claim?
