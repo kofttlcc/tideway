@@ -4,12 +4,12 @@ import CryptoKit
 
 /// Internal building block. Production callers choose owner 0 and fixed paths;
 /// isolated checks may use their own UID. No IPC or environment selects policy.
-final class ProtectedDirectory {
+package final class ProtectedDirectory {
     private struct Part {let fd:Int32,name:String,device:dev_t,inode:ino_t}
     private let parts:[Part]
-    let url:URL,owner:UInt32
-    var fd:Int32 {parts.last!.fd}
-    init(url:URL,owner:UInt32)throws {
+    package let url:URL,owner:UInt32
+    package var fd:Int32 {parts.last!.fd}
+    package init(url:URL,owner:UInt32)throws {
         guard url.isFileURL,url.host==nil || url.host=="",url.query==nil,url.fragment==nil,
               url.path.hasPrefix("/"),!url.path.contains("//"),url.path.utf8.count<=4096,owner != UInt32.max else {throw XiliuError.invalid("protected directory path")}
         let names=url.path.split(separator:"/",omittingEmptySubsequences:true).map(String.init)
@@ -34,7 +34,7 @@ final class ProtectedDirectory {
         self.parts=opened;self.url=url;self.owner=owner;adopted=true
     }
     deinit {for part in parts {close(part.fd)}}
-    func revalidate()throws {try Self.revalidate(parts:parts,owner:owner)}
+    package func revalidate()throws {try Self.revalidate(parts:parts,owner:owner)}
     private static func revalidate(parts:[Part],owner:UInt32)throws {
         for (index,part) in parts.enumerated() {
             var info=stat(),named=stat()
@@ -44,7 +44,7 @@ final class ProtectedDirectory {
             guard result==0,named.st_dev==part.device,named.st_ino==part.inode,named.st_mode&S_IFMT==S_IFDIR else {throw XiliuError.conflict("protected directory namespace changed")}
         }
     }
-    static func validate(_ fd:Int32,info:stat,owner:UInt32,directory:Bool)throws {
+    package static func validate(_ fd:Int32,info:stat,owner:UInt32,directory:Bool)throws {
         guard info.st_mode&S_IFMT==(directory ? S_IFDIR:S_IFREG),
               info.st_uid==owner || directory && info.st_uid==0,
               info.st_mode&0o022==0,info.st_mode&0o6000==0 else {throw XiliuError.invalid("protected file type owner or mode")}
@@ -82,10 +82,10 @@ final class ProtectedDirectory {
     }
 }
 
-final class ProtectedRegularFile {
+package final class ProtectedRegularFile {
     private let directory:ProtectedDirectory,fd:Int32,initial:stat
-    let url:URL
-    init(directory:ProtectedDirectory,name:String,maximumBytes:Int64,executable:Bool=false)throws {
+    package let url:URL
+    package init(directory:ProtectedDirectory,name:String,maximumBytes:Int64,executable:Bool=false)throws {
         guard !name.isEmpty,name != ".",name != "..",!name.contains("/"),!name.utf8.contains(0),maximumBytes>0 else {throw XiliuError.invalid("protected file name")}
         try directory.revalidate()
         let descriptor=openat(directory.fd,name,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC)
@@ -99,7 +99,7 @@ final class ProtectedRegularFile {
         self.directory=directory;self.fd=descriptor;self.initial=info;self.url=directory.url.appendingPathComponent(name);adopted=true
     }
     deinit {close(fd)}
-    func revalidate()throws {try Self.revalidate(directory:directory,fd:fd,initial:initial,name:url.lastPathComponent)}
+    package func revalidate()throws {try Self.revalidate(directory:directory,fd:fd,initial:initial,name:url.lastPathComponent)}
     private static func revalidate(directory:ProtectedDirectory,fd:Int32,initial:stat,name:String)throws {
         try directory.revalidate()
         var info=stat(),named=stat()
@@ -110,12 +110,12 @@ final class ProtectedRegularFile {
               info.st_ctimespec.tv_sec==initial.st_ctimespec.tv_sec,info.st_ctimespec.tv_nsec==initial.st_ctimespec.tv_nsec else {throw XiliuError.conflict("protected file changed")}
         try ProtectedDirectory.validate(fd,info:info,owner:directory.owner,directory:false)
     }
-    func data()throws->Data {
+    package func data()throws->Data {
         var result=Data()
         try readChunks {result.append($0)}
         return result
     }
-    func digest()throws->String {
+    package func digest()throws->String {
         var hasher=SHA256();try readChunks {hasher.update(data:$0)}
         return hasher.finalize().map {String(format:"%02x",$0)}.joined()
     }

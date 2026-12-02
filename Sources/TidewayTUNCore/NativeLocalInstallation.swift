@@ -2,7 +2,7 @@ import Foundation
 import Darwin
 import Security
 import CryptoKit
-import XiliuCore
+import TidewayDaemonCore
 
 // Installer-owned policy. No request, environment variable, or command argument
 // can select the installation root, trust file, executable, or signing policy.

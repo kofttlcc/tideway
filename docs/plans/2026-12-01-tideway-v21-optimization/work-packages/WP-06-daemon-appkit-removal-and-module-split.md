@@ -8,7 +8,7 @@
 | **下游依賴 (Downstream)** | `WP-13`（本機編譯與連結驗證）、`WP-14`（品牌重命名） |
 | **開發分支** | `feat/tideway-v21-upgrade` |
 | **標準 Commit Message** | `refactor(architecture): replace AppKit sleep observer with IOKit, decouple UserNotifications, and split lean daemon targets (WP-06)` |
-| **當前狀態** | `PENDING` |
+| **當前狀態** | `DONE_REMOTE` |
 
 ---
 

@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 import Security
-import XiliuCore
+import TidewayDaemonCore
 import NativeRouteBridge
 import ProcessIdentityBridge
 
@@ -9,6 +9,12 @@ package struct NativeTUNPeer: Sendable {
     package let id: UUID
     package let uid: UInt32
     package let execution: ProcessExecutionObservation
+
+    package init(id: UUID, uid: UInt32, execution: ProcessExecutionObservation) {
+        self.id = id
+        self.uid = uid
+        self.execution = execution
+    }
 }
 
 package struct NativeTUNVerifiedCheck: Equatable, Sendable {
@@ -1470,10 +1476,7 @@ package actor NativeTUNService {
                     guard let plan = try NativeTUNPlan.inspect(input.bytes) else {
                         throw NativeRuntimeFailure("tunRequired", "helper 只處理原生 TUN")
                     }
-                    let resources = try NativeRuntimeResources.locations(input.bytes)
-                    guard resources.allSatisfy({ $0.disposition == "coreRemoteURL" }) else {
-                        throw NativeRuntimeFailure("rootMaterialBridgeRequired", "原生本機材料／輸出／程式引用保留；root 不讀寫非受控 caller 路徑")
-                    }
+                    try NativeTUNResourceGuard.ensureOnlyRemoteURLs(input.bytes)
                     try core.revalidate()
                     if let monitor = lossMonitors[peer.id] { try monitor.revalidate() } else { try peer.execution.revalidate() }
 
@@ -1750,10 +1753,7 @@ package actor NativeTUNService {
                     guard currentJournal.plan.hasSameTakeoverParameters(as: newPlan) else {
                         throw NativeRuntimeFailure("tunPlanChanged", "TUN 接管參數已變更，需完整重啟")
                     }
-                    let resources = try NativeRuntimeResources.locations(input.bytes)
-                    guard resources.allSatisfy({ $0.disposition == "coreRemoteURL" }) else {
-                        throw NativeRuntimeFailure("rootMaterialBridgeRequired", "原生本機材料／輸出／程式引用保留；root 不讀寫非受控 caller 路徑")
-                    }
+                    try NativeTUNResourceGuard.ensureOnlyRemoteURLs(input.bytes)
                     try core.revalidate()
                     try verifyPeerFull(peer)
 

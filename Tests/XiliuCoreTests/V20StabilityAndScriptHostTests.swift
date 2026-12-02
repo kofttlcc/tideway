@@ -433,7 +433,7 @@ struct V20StabilityAndScriptHostTests {
         let host = try ScriptHost(
             root: dir,
             vault: MemoryVault(),
-            notificationPresenter: SystemScriptNotificationPresenter(isAppBundle: { false })
+            notificationPresenter: DaemonSuppressedNotificationPresenter()
         )
         let run1 = ScriptRunIdentity(revision: 1, scriptHash: String(repeating: "c", count: 64), networkEpoch: 1, event: "manual")
         await host.begin(run1.runID)
@@ -600,7 +600,7 @@ struct V20StabilityAndScriptHostTests {
         let host = try ScriptHost(
             root: hostRoot,
             vault: PrivateFileVault(file: hostRoot.appendingPathComponent("vault.json")),
-            notificationPresenter: SystemScriptNotificationPresenter(isAppBundle: { false })
+            notificationPresenter: DaemonSuppressedNotificationPresenter()
         )
 
         let rejectionScripts: [(String, String)] = [
@@ -666,7 +666,7 @@ struct V20StabilityAndScriptHostTests {
         let ioHost = try ScriptHost(
             root: ioRoot,
             vault: PrivateFileVault(file: ioRoot.appendingPathComponent("vault.json")),
-            notificationPresenter: SystemScriptNotificationPresenter(isAppBundle: { false })
+            notificationPresenter: DaemonSuppressedNotificationPresenter()
         )
         #expect(chmod(ioStoreFile.path, 0o000) == 0)
         defer { _ = chmod(ioStoreFile.path, 0o600) }
@@ -697,12 +697,12 @@ struct V20StabilityAndScriptHostTests {
         #expect(storeObj?["ioWrite"] as? Bool == false)
     }
 
-    @Test("D3 SystemScriptNotificationPresenter uses injected isAppBundle and ScriptHost notify reports suppressed vs forwarded vs submitted")
+    @Test("D3 DaemonSuppressedNotificationPresenter reports unauthorized without touching UNUserNotificationCenter and ScriptHost notify reports suppressed vs forwarded vs submitted")
     func notificationPresenterInjectionAndHostForwarding() async throws {
         let dir = try V20CoreTestFixtures.makeIsolatedTempDir("d3-notify")
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let nonBundlePresenter = SystemScriptNotificationPresenter(isAppBundle: { false })
+        let nonBundlePresenter = DaemonSuppressedNotificationPresenter()
         let nonBundleAuthorized = await nonBundlePresenter.authorized()
         #expect(nonBundleAuthorized == false)
         try await nonBundlePresenter.present(ScriptNotification(title: "t", subtitle: "s", body: "b"))

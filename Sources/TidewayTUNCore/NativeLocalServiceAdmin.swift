@@ -1,6 +1,6 @@
 import Foundation
 import Darwin
-import XiliuCore
+import TidewayDaemonCore
 
 // Only the administrator-approved Installer invokes these fixed operations.
 // The ordinary GUI opens a reviewed pkg; it never runs sudo or a root shell.

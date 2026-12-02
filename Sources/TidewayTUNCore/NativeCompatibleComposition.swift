@@ -1,6 +1,5 @@
 import Foundation
 import Security
-import XiliuNativeDocument
 
 /// Dynamic runtime core composition backed by the sealed app bundle's live
 /// NativeRuntime.json and code signatures, without stale static SHA pins.

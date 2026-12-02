@@ -1,7 +1,6 @@
 import Foundation
 import Darwin
-import XiliuCore
-import XiliuNativeDocument
+import TidewayDaemonCore
 
 /// Durable execution-ended receipt for agent-loss events.
 /// Compatible with checkpoint format-2 and archive format-3 layout and fields.

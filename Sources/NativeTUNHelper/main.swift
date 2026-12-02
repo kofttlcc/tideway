@@ -1,7 +1,7 @@
 import Foundation
 import MachO
 import Darwin
-import XiliuNativeTransport
+import TidewayTUNCore
 
 do {
     signal(SIGPIPE, SIG_IGN)

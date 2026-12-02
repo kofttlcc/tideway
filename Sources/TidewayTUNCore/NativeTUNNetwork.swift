@@ -3,13 +3,13 @@ import CoreFoundation
 import SystemConfiguration
 import Darwin
 import NativeRouteBridge
-import XiliuCore
+import TidewayDaemonCore
 
 package struct NativeTUNRoute: Codable, Equatable, Sendable {
     package let key: String
-    let gateway: String, interfaceName: String, index: UInt16, flags: UInt32, wire: Data
+    package let gateway: String, interfaceName: String, index: UInt16, flags: UInt32, wire: Data
 
-    var identity: String {
+    package var identity: String {
         key + ":" + gateway + ":" + interfaceName + ":" + String(index) + ":" + String(flags & ~UInt32(RTF_DONE | RTF_WASCLONED))
     }
 
@@ -41,7 +41,7 @@ package struct NativeTUNRoute: Codable, Equatable, Sendable {
             && (flags & mask) == (applied.flags & mask)
     }
 
-    init(_ value: XTRoute) {
+    package init(_ value: XTRoute) {
         func text<T>(_ x: T) -> String {
             withUnsafeBytes(of: x) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
         }
@@ -63,7 +63,7 @@ package struct NativeTUNRoute: Codable, Equatable, Sendable {
         return values.prefix(Int(n)).map(Self.init)
     }
 
-    func change(add: Bool) throws {
+    package func change(add: Bool) throws {
         guard wire.count == MemoryLayout<XTRoute>.size else {
             throw NativeRuntimeFailure("routeJournal", "路由 journal ABI 不符")
         }
@@ -77,7 +77,7 @@ package struct NativeTUNRoute: Codable, Equatable, Sendable {
 }
 
 package struct NativeTUNScope: Codable, Equatable, Sendable {
-    let serviceID: String, locationID: String, interfaceName: String, interfaceFingerprint: String
+    package let serviceID: String, locationID: String, interfaceName: String, interfaceFingerprint: String
 
     package init(serviceID: String, locationID: String, interfaceName: String, interfaceFingerprint: String) {
         self.serviceID = serviceID
@@ -140,7 +140,7 @@ package struct NativeTUNScope: Codable, Equatable, Sendable {
 }
 
 package struct NativeTUNInterface: Codable, Equatable, Sendable {
-    let name: String, index: UInt32, fd: Int32, unit: UInt32, socketDigest: String
+    package let name: String, index: UInt32, fd: Int32, unit: UInt32, socketDigest: String
 
     package init(name: String, index: UInt32, fd: Int32, unit: UInt32, socketDigest: String) {
         self.name = name
@@ -251,14 +251,14 @@ package struct TUNRecoverySnapshot: Codable, Equatable, Sendable {
 }
 
 package struct NativeTUNJournal: Codable, Sendable {
-    var format = 1
-    let sessionID: UUID, helperInstance: UUID, agent: WorkerIdentity, plan: NativeTUNPlan
-    var scope: NativeTUNScope
-    let before: [NativeTUNRoute], beforeInterfaces: [String], dnsKey: String, dnsBefore: PreferenceEntity
-    var worker: NativeProcessReceipt?, ownedInterface: NativeTUNInterface?, applied: [NativeTUNRoute] = [], external: [NativeTUNRoute] = []
-    var dnsApplied: PreferenceEntity?
+    package var format = 1
+    package let sessionID: UUID, helperInstance: UUID, agent: WorkerIdentity, plan: NativeTUNPlan
+    package var scope: NativeTUNScope
+    package let before: [NativeTUNRoute], beforeInterfaces: [String], dnsKey: String, dnsBefore: PreferenceEntity
+    package var worker: NativeProcessReceipt?, ownedInterface: NativeTUNInterface?, applied: [NativeTUNRoute] = [], external: [NativeTUNRoute] = []
+    package var dnsApplied: PreferenceEntity?
     package var phase = "prepared"
-    var preserved: [String] = [], failures: [String] = []
+    package var preserved: [String] = [], failures: [String] = []
 
     package init(
         sessionID: UUID,

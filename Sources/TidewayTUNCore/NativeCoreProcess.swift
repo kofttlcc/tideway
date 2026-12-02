@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 import CryptoKit
-import XiliuCore
+import TidewayDaemonCore
 import NativeRouteBridge
 
 package final class NativeRuntimeCancellation: @unchecked Sendable {

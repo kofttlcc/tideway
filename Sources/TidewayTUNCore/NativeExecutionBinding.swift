@@ -1,5 +1,5 @@
 import Foundation
-import XiliuCore
+import TidewayDaemonCore
 
 // Private observation for Logbook/Versions. Configuration draftGeneration
 // never fills an unknown kernel executionVersion. Public process receipts,
@@ -12,6 +12,27 @@ package struct NativeExecutionBinding: Codable, Sendable, Equatable {
     package let startedAt: UInt64?
     package let bootID: String?
     package let state, reason: String
+    package init(
+        instanceID: UUID,
+        pid: Int32,
+        executableSHA256: String,
+        cdhash: String,
+        executionVersion: UInt32?,
+        startedAt: UInt64?,
+        bootID: String?,
+        state: String,
+        reason: String
+    ) {
+        self.instanceID = instanceID
+        self.pid = pid
+        self.executableSHA256 = executableSHA256
+        self.cdhash = cdhash
+        self.executionVersion = executionVersion
+        self.startedAt = startedAt
+        self.bootID = bootID
+        self.state = state
+        self.reason = reason
+    }
     package func matches(_ receipt:NativeProcessReceipt)->Bool {
         instanceID==receipt.instanceID && pid==receipt.pid && executableSHA256==receipt.executableSHA256 && cdhash==receipt.cdhash && startedAt==receipt.startedAt && bootID==receipt.bootID
     }

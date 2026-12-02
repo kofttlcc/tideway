@@ -1,7 +1,7 @@
 import Foundation
 import Security
 import Darwin
-import XiliuCore
+import TidewayDaemonCore
 
 package struct NativeTUNPackage:Codable,Sendable {
     package static let service="local.xiliu.native.tunhelper"
@@ -9,6 +9,25 @@ package struct NativeTUNPackage:Codable,Sendable {
     package static let appID="local.xiliu.app.native.development"
     package var format=1
     package let coreSHA256:String,coreCDHash:String,agentSHA256:String,agentCDHash:String,agentIdentifier:String,helperSHA256:String,helperCDHash:String
+    package init(
+        format: Int = 1,
+        coreSHA256: String,
+        coreCDHash: String,
+        agentSHA256: String,
+        agentCDHash: String,
+        agentIdentifier: String,
+        helperSHA256: String,
+        helperCDHash: String
+    ) {
+        self.format = format
+        self.coreSHA256 = coreSHA256
+        self.coreCDHash = coreCDHash
+        self.agentSHA256 = agentSHA256
+        self.agentCDHash = agentCDHash
+        self.agentIdentifier = agentIdentifier
+        self.helperSHA256 = helperSHA256
+        self.helperCDHash = helperCDHash
+    }
     package static func team(_ path:URL,identifier:String,expectedTeam:String?=nil)throws->String {
         var code:SecStaticCode?,info:CFDictionary?
         guard SecStaticCodeCreateWithPath(path as CFURL,[],&code)==errSecSuccess,let code,

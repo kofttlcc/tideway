@@ -1,5 +1,4 @@
 import Foundation
-import UserNotifications
 
 public struct ScriptHostContext:Sendable {
     public let run:ScriptRunIdentity
@@ -24,9 +23,9 @@ public actor ScriptHost {
     private var mockValues:[String:Data]=[:]
     public var control:(@Sendable (Data,ScriptRunIdentity) async ->Data)?
     public init(root:URL,vault:any SecretVault) throws {
-        try self.init(root:root,vault:vault,notificationPresenter:SystemScriptNotificationPresenter())
+        try self.init(root:root,vault:vault,notificationPresenter:DaemonSuppressedNotificationPresenter())
     }
-    init(root:URL,vault:any SecretVault,notificationPresenter:any ScriptNotificationPresenter) throws {
+    public init(root:URL,vault:any SecretVault,notificationPresenter:any ScriptNotificationPresenter) throws {
         self.notificationPresenter=notificationPresenter
         values=EncryptedValues(file:root.appendingPathComponent("script-values.encrypted.json"),vault:vault)
         ledgerFile=root.appendingPathComponent("external-operations.json")

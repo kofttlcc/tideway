@@ -1,7 +1,6 @@
 import Foundation
 import Darwin
-import XiliuCore
-import XiliuNativeDocument
+import TidewayDaemonCore
 
 package final class NativeAsyncSerialGate: @unchecked Sendable {
     private let lock = NSLock()

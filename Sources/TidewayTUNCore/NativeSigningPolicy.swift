@@ -1,6 +1,6 @@
 import Foundation
 import Security
-import XiliuCore
+import TidewayDaemonCore
 
 // Signing policy metadata validated dynamically against the active bundle
 // manifests and SecStaticCode information. Never touches private keys.

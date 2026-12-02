@@ -1,5 +1,6 @@
 import Foundation
-import AppKit
+import IOKit
+import IOKit.pwr_mgt
 import XiliuCore
 import XiliuNativeDocument
 
@@ -302,7 +303,9 @@ package actor NativeScriptAutomationDriver {
         guard !retired,lifetime==nil,!coordinator.status().enabledScriptIDs.isEmpty else{return}
         let token=UUID();lifetime=token
         producer.start {[weak self] receipt in Task {await self?.receiveNetwork(receipt,lifetime:token)}}
-        sleepObserver=await MainActor.run {NativeScriptSleepObserver { [weak self] asleep in Task {await self?.sleepChanged(asleep,lifetime:token)}}}
+        sleepObserver = NativeScriptSleepObserver { [weak self] asleep in
+            Task { await self?.sleepChanged(asleep, lifetime: token) }
+        }
         timer=Task {[weak self] in
             while !Task.isCancelled {
                 do{try await Task.sleep(for:.milliseconds(200))}catch{return}
@@ -412,7 +415,7 @@ package actor NativeScriptAutomationDriver {
     private func stopSources() async {
         lifetime=nil;network=nil;producer.stop()
         let timer=timer;self.timer=nil;timer?.cancel()
-        let observer=sleepObserver;sleepObserver=nil;await MainActor.run {observer?.stop()}
+        let observer = sleepObserver; sleepObserver = nil; observer?.stop()
         if let timer {await timer.value}
     }
     package func retire() async->Bool {
@@ -439,16 +442,105 @@ package actor NativeScriptAutomationDriver {
         retirementJoined=joined;panelProjection.retire();coordinator.close();return joined
     }
 }
-@MainActor private final class NativeScriptSleepObserver:@unchecked Sendable {
-    private var observers:[NSObjectProtocol]=[]
-    private var live=true
-    init(_ handler:@escaping @Sendable (Bool)->Void) {
-        let center=NSWorkspace.shared.notificationCenter
-        for (name,asleep) in [(NSWorkspace.willSleepNotification,true),(NSWorkspace.didWakeNotification,false)] {
-            observers.append(center.addObserver(forName:name,object:nil,queue:.main){[weak self] _ in
-                MainActor.assumeIsolated {guard self?.live==true else{return};handler(asleep)}
-            })
+private final class NativeScriptSleepObserver: @unchecked Sendable {
+    private let lock = NSLock()
+    private let queue = DispatchQueue(label: "local.xiliu.tideway.script.powerobserver", qos: .utility)
+    private let handler: @Sendable (Bool) -> Void
+    private var rootPort: io_connect_t = 0
+    private var notifyPort: IONotificationPortRef?
+    private var notifier: io_object_t = 0
+    private var selfBox: Unmanaged<NativeScriptSleepObserver>?
+    private var live = true
+
+    init(_ handler: @escaping @Sendable (Bool) -> Void) {
+        self.handler = handler
+        var port: IONotificationPortRef?
+        var object: io_object_t = 0
+        let retained = Unmanaged.passRetained(self)
+        let conn = IORegisterForSystemPower(
+            retained.toOpaque(),
+            &port,
+            NativeScriptSleepObserver.powerCallback,
+            &object
+        )
+        guard conn != 0, let port else {
+            retained.release()
+            return
+        }
+        lock.withLock {
+            self.rootPort = conn
+            self.notifyPort = port
+            self.notifier = object
+            self.selfBox = retained
+        }
+        IONotificationPortSetDispatchQueue(port, queue)
+    }
+
+    private static let powerCallback: IOServiceInterestCallback = { refCon, _, messageType, messageArgument in
+        guard let refCon else { return }
+        let observer = Unmanaged<NativeScriptSleepObserver>.fromOpaque(refCon).takeUnretainedValue()
+        observer.handlePowerMessage(type: messageType, argument: messageArgument)
+    }
+
+    private func handlePowerMessage(type messageType: UInt32, argument: UnsafeMutableRawPointer?) {
+        // IOKit 電源常數（於 Swift 中以數值明確對應，避免巨集展開差異）
+        // kIOMessageCanSystemSleep = 0xe0000270
+        // kIOMessageSystemWillSleep = 0xe0000280
+        // kIOMessageSystemHasPoweredOn = 0xe0000300
+        let kCanSleep: UInt32 = 0xe000_0270
+        let kWillSleep: UInt32 = 0xe000_0280
+        let kHasPoweredOn: UInt32 = 0xe000_0300
+
+        let (isLive, conn) = lock.withLock { (live, rootPort) }
+        switch messageType {
+        case kCanSleep:
+            if conn != 0 {
+                IOAllowPowerChange(conn, Int(bitPattern: argument))
+            }
+        case kWillSleep:
+            if isLive {
+                handler(true)
+            }
+            if conn != 0 {
+                IOAllowPowerChange(conn, Int(bitPattern: argument))
+            }
+        case kHasPoweredOn:
+            if isLive {
+                handler(false)
+            }
+        default:
+            break
         }
     }
-    func stop() {live=false;let center=NSWorkspace.shared.notificationCenter;for observer in observers{center.removeObserver(observer)};observers=[]}
+
+    func stop() {
+        let resources = lock.withLock { () -> (io_connect_t, IONotificationPortRef?, io_object_t, Unmanaged<NativeScriptSleepObserver>?) in
+            live = false
+            let captured = (rootPort, notifyPort, notifier, selfBox)
+            rootPort = 0
+            notifyPort = nil
+            notifier = 0
+            selfBox = nil
+            return captured
+        }
+        if resources.0 != 0 {
+            var notifierRef = resources.2
+            IODeregisterForSystemPower(&notifierRef)
+            IOServiceClose(resources.0)
+        }
+        if let port = resources.1 {
+            IONotificationPortSetDispatchQueue(port, nil)
+            IONotificationPortDestroy(port)
+        }
+        if let retained = resources.3 {
+            // 等候 queue 上進行中的回呼結束後再釋放，避免與 powerCallback 競爭
+            queue.async {
+                retained.release()
+            }
+        }
+    }
+
+    deinit {
+        stop()
+    }
 }

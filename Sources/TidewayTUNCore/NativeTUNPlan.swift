@@ -1,21 +1,21 @@
 import Foundation
 import Darwin
-import XiliuCore
+import TidewayDaemonCore
 
 package struct NativeTUNPrefix: Codable, Equatable, Sendable {
-    let bytes:[UInt8], bits:Int
-    init(_ text:String)throws {let n=try IPNetwork(text);bytes=n.bytes;bits=n.prefixLength}
-    init(bytes:[UInt8],bits:Int){self.bytes=bytes;self.bits=bits}
-    var address:String {Self.text(bytes)}
-    var mask:String {Self.text(bytes.indices.map{let n=max(0,min(8,bits-$0*8));return n==0 ? 0:UInt8(truncatingIfNeeded:0xff<<(8-n))})}
-    var key:String {address+"/"+mask}
-    var display:String {address+"/"+String(bits)}
-    static func text(_ bytes:[UInt8])->String {var out=[CChar](repeating:0,count:64);bytes.withUnsafeBytes{_ = inet_ntop(bytes.count==4 ? AF_INET:AF_INET6,$0.baseAddress,&out,64)};return String(decoding:out.prefix(while:{$0 != 0}).map{UInt8(bitPattern:$0)},as:UTF8.self)}
-    func includes(_ other:Self)->Bool {
+    package let bytes:[UInt8], bits:Int
+    package init(_ text:String)throws {let n=try IPNetwork(text);bytes=n.bytes;bits=n.prefixLength}
+    package init(bytes:[UInt8],bits:Int){self.bytes=bytes;self.bits=bits}
+    package var address:String {Self.text(bytes)}
+    package var mask:String {Self.text(bytes.indices.map{let n=max(0,min(8,bits-$0*8));return n==0 ? 0:UInt8(truncatingIfNeeded:0xff<<(8-n))})}
+    package var key:String {address+"/"+mask}
+    package var display:String {address+"/"+String(bits)}
+    package static func text(_ bytes:[UInt8])->String {var out=[CChar](repeating:0,count:64);bytes.withUnsafeBytes{_ = inet_ntop(bytes.count==4 ? AF_INET:AF_INET6,$0.baseAddress,&out,64)};return String(decoding:out.prefix(while:{$0 != 0}).map{UInt8(bitPattern:$0)},as:UTF8.self)}
+    package func includes(_ other:Self)->Bool {
         guard bytes.count==other.bytes.count,bits<=other.bits else{return false}
         return bytes.indices.allSatisfy{let n=max(0,min(8,bits-$0*8)),m=n==0 ? UInt8(0):UInt8(truncatingIfNeeded:0xff<<(8-n));return bytes[$0]&m==other.bytes[$0]&m}
     }
-    func subtract(_ other:Self)->[Self] {
+    package func subtract(_ other:Self)->[Self] {
         if other.includes(self){return []};if !includes(other){return [self]}
         var right=bytes;right[bits/8] |= 1<<(7-bits%8)
         return Self(bytes:bytes,bits:bits+1).subtract(other)+Self(bytes:right,bits:bits+1).subtract(other)

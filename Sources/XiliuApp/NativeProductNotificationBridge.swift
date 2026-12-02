@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 @preconcurrency import UserNotifications
+import XiliuCore
 import XiliuNativeTransport
 
 @MainActor final class NativeProductNotificationBridge: NSObject, UNUserNotificationCenterDelegate {
@@ -110,5 +111,33 @@ import XiliuNativeTransport
             NativeProductNotificationBridge.shared.focusMainWindow()
         }
         completionHandler()
+    }
+}
+
+/// App-only ScriptNotificationPresenter backed by UNUserNotificationCenter.
+/// Strictly isolated to `XiliuApp` so daemon and XPC targets never link UserNotifications.
+struct AppScriptNotificationPresenter: ScriptNotificationPresenter {
+    private let isAppBundle: @Sendable () -> Bool
+
+    init(isAppBundle: @escaping @Sendable () -> Bool = {
+        Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
+    }) {
+        self.isAppBundle = isAppBundle
+    }
+
+    func authorized() async -> Bool {
+        guard isAppBundle() else { return false }
+        let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        return status == .authorized || status == .provisional
+    }
+
+    func present(_ notification: ScriptNotification) async throws {
+        guard isAppBundle() else { return }
+        let content = UNMutableNotificationContent()
+        if let title = notification.title { content.title = title }
+        if let subtitle = notification.subtitle { content.subtitle = subtitle }
+        if let body = notification.body { content.body = body }
+        let request = UNNotificationRequest(identifier: notification.identifier, content: content, trigger: nil)
+        try await UNUserNotificationCenter.current().add(request)
     }
 }

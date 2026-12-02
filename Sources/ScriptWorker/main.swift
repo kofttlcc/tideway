@@ -1,7 +1,6 @@
 import Foundation
 import JavaScriptCore
 import Darwin
-import XiliuCore
 
 // A dedicated process per invocation. No FileManager, shell, sockets, or management secrets exposed to JavaScript.
 // The supervisor must impose deadline/RSS/output limits and terminate this process on synchronous loops.

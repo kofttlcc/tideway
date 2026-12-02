@@ -1378,7 +1378,7 @@ struct ModuleScriptTests {
         }
     }
 
-    @Test("po0-firewall-whitelist.js completes with default SystemScriptNotificationPresenter and PrivateFileVault without Keychain or UNUserNotificationCenter crash")
+    @Test("po0-firewall-whitelist.js completes with default DaemonSuppressedNotificationPresenter and PrivateFileVault without Keychain or UNUserNotificationCenter crash")
     func po0ScriptRunsEndToEndWithPrivateFileVaultAndDefaultSystemNotificationPresenter() async throws {
         let dir = try ModuleScriptTestFixtures.makeIsolatedTempDir("po0-private-vault-e2e")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -1386,7 +1386,7 @@ struct ModuleScriptTests {
         let hostRoot = dir.appendingPathComponent("host", isDirectory: true)
         try FileManager.default.createDirectory(at: hostRoot, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
 
-        let presenterAuthorized = await SystemScriptNotificationPresenter().authorized()
+        let presenterAuthorized = await DaemonSuppressedNotificationPresenter().authorized()
         #expect(!presenterAuthorized)
 
         let entitlements = ModuleScriptTestFixtures.repoRoot.appendingPathComponent("Packaging/ScriptWorker.entitlements")
