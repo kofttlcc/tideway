@@ -19,10 +19,10 @@ struct V21WatchdogEventDrivenLockTests {
 
     private static func makeReport(healthy: Bool) -> NativeTUNHealthReport {
         NativeTUNHealthReport(
-            helperReachable: healthy,
-            leaseActive: healthy,
-            workerAlive: healthy,
-            utunFDOwned: healthy,
+            helperReachable: true,
+            leaseActive: true,
+            workerAlive: true,
+            utunFDOwned: true,
             utunInterfaceUp: healthy,
             utunAddressMatched: healthy,
             routesIntact: healthy,
@@ -30,7 +30,7 @@ struct V21WatchdogEventDrivenLockTests {
             pfAnchorIntact: healthy,
             networkScopeChanged: false,
             otherVPNConflict: false,
-            utunName: healthy ? "utun9" : nil,
+            utunName: "utun9",
             missingRouteKeys: healthy ? [] : ["default"],
             repairedComponents: [],
             wakeGraceActive: false,

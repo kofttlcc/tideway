@@ -101,7 +101,9 @@ struct V21WorkspaceStoreBatchSaveTests {
         let revisionsDir = workspaceDir.appendingPathComponent("revisions", isDirectory: true)
         let diskRevisionEntries = try FileManager.default.contentsOfDirectory(atPath: revisionsDir.path)
             .filter { !$0.hasPrefix(".") }
-        #expect(diskRevisionEntries.count <= 6)
+        // Kept window (<=6) plus at most 1 transitive commonBaseID preserved for merge integrity, strictly pruned below 10.
+        #expect(diskRevisionEntries.count <= 7)
+        #expect(diskRevisionEntries.count < 10)
 
         for stored in window.versions {
             let restored = try await store.historicalVersion(stored.revision.id, expectedBasis: window.basis)

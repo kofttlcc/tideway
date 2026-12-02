@@ -1005,7 +1005,7 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
         let shouldStartNewSession = statsSessionTracker.update(isEngineRunning: running, workerID: workerID)
         wasEngineRunningForStats = running
         if wasRunning && !running {
-            flushTrafficStatsInBackground()
+            flushTrafficStats()
         }
         if statsSessionTracker.activeSessionID != previousSessionID {
             ingestedClosedWatermarks.removeAll(keepingCapacity: true)
@@ -1802,9 +1802,7 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
             try await TidewayCSTModel.setFindProcess(workspace.editor, enabled: enabled)
             refreshProjection()
             let committed = await syncAndReload(applyToRunningCore: applyToRunningCore, rollbackRevisionIDOnFailure: preEditCommittedID)
-            if committed {
-                defaultFindProcessForNewProfiles = enabled
-            } else if preEditCommittedID != nil, workspace.editor.hasUnsavedWorkspaceState {
+            if !committed, preEditCommittedID != nil, workspace.editor.hasUnsavedWorkspaceState {
                 try? await workspace.editor.discardDraft()
                 refreshProjection()
             }

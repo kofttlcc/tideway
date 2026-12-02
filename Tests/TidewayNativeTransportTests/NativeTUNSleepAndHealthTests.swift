@@ -350,7 +350,7 @@ struct NativeTUNSleepAndHealthTests {
         let stdinPipe = Pipe()
         let proc = Process()
         proc.executableURL = agentBin
-        proc.arguments = ["--mode", "check"]
+        proc.arguments = ["--mode", "check", "--config", "-"]
         proc.standardInput = stdinPipe
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice

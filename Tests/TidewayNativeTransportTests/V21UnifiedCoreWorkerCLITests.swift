@@ -269,10 +269,10 @@ struct V21UnifiedCoreWorkerCLITests {
         #expect(compileResult.stage == "completed")
         #expect(compileResult.childrenJoined == true)
         #expect(compileResult.process?.argv.prefix(2) == ["--mode", "cli"])
-        let srsSpec = try #require(compileResult.outputs.first { $0.id == "result/output.srs" })
+        let srsSpec = try #require(compileResult.outputs.first { $0.id == "file/result/output.srs" })
         let srsBytes = try await Self.readOutputBytes(
             owner: owner,
-            outputID: "result/output.srs",
+            outputID: "file/result/output.srs",
             expectedCount: srsSpec.byteCount,
             sessionID: sessionID,
             generation: generation,

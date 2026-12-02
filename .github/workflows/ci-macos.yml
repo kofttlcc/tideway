@@ -172,6 +172,9 @@ jobs:
       - name: Build ScriptWorker helper for sandboxed script tests
         run: |
           swift build --package-path . --product ScriptWorker --scratch-path /tmp/tideway-shared-scratch/scratch -j 2
+          mkdir -p .build/debug
+          cp -f /tmp/tideway-shared-scratch/scratch/debug/ScriptWorker .build/debug/ScriptWorker
+          chmod +x .build/debug/ScriptWorker
 
       - name: Run all Swift unit test targets
         env:

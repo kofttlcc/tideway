@@ -985,10 +985,17 @@ struct TidewayAppHeadlessTests {
         let coordinator = workspace.tideway
         let store = try #require(coordinator.trafficStatsStore)
 
-        // 1. Prime initial persisted flush so subsequent ingest within 5s debounce stays dirty in memory,
+        // 1. Prime initial persisted flush so subsequent ingest within debounce stays dirty in memory,
         // then simulate engine stopping -> syncRuntimeMetrics() must flush debounced bytes!
         let conn0 = TidewayAppTestHarness.makeConnection(id: "c-stop-0", uplink: 40, downlink: 60)
         coordinator.ingestConnectionsSynchronously([conn0])
+        for _ in 0..<40 {
+            if let probe = try? TidewayTrafficStatsStore(dataRoot: dir),
+               probe.snapshot(window: .cumulative).totalBytes == 100 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
         let conn1 = TidewayAppTestHarness.makeConnection(id: "c-stop-1", uplink: 400, downlink: 800)
         coordinator.ingestConnectionsSynchronously([conn1])
         let beforeStopFlush = try TidewayTrafficStatsStore(dataRoot: dir)
@@ -2129,10 +2136,13 @@ struct TidewayAppHeadlessTests {
             #expect(ingested)
             try seedStore.flush()
 
-            let persistedJSON = try Data(contentsOf: realDir.appendingPathComponent(TidewayTrafficStatsStore.defaultFileName))
-            let persistedText = String(decoding: persistedJSON, as: UTF8.self)
-            #expect(persistedText.contains("\"unattributed\""))
-            #expect(persistedText.contains(priorSessionID))
+            #expect(FileManager.default.fileExists(atPath: seedStore.sqliteURL.path))
+            let verifiedSeed = try TidewayTrafficStatsStore(dataRoot: realDir)
+            let seedSnap = verifiedSeed.snapshot(window: .cumulative)
+            #expect(seedSnap.byProcess.first?.key == "unattributed")
+            #expect(seedSnap.byProcess.first?.connectionCount == 200)
+            let wmKeys = try verifiedSeed.persistedWatermarkKeys()
+            #expect(wmKeys.contains { $0.hasPrefix("\(priorSessionID):") })
         }
 
         // 2. Open workspace + TidewayConfigCoordinator on the seeded directory

@@ -598,15 +598,15 @@ struct TidewayM31FeaturesTests {
 
     // MARK: - H1: Version Bump & Xcode Signing Bundle Symlink Guards
 
-    @Test("H1 Version metadata uses 20.14 in About fallback and package_release_candidate.py")
+    @Test("H1 Version metadata uses 21.0 in About fallback and package_release_candidate.py")
     func versionMetadataUses2014() throws {
-        #expect(TidewayAboutInfo.fallbackShortVersion == "20.14")
-        #expect(TidewayAboutInfo.fallbackBuildVersion == "20261126")
+        #expect(TidewayAboutInfo.fallbackShortVersion == "21.0")
+        #expect(TidewayAboutInfo.fallbackBuildVersion == "20261202")
 
         let pkgScript = Self.repoRootURL().appendingPathComponent("scripts/package_release_candidate.py")
         let text = try String(contentsOf: pkgScript, encoding: .utf8)
-        #expect(text.contains(#"DEFAULT_APP_VERSION = "20.14""#))
-        #expect(text.contains(#"DEFAULT_APP_BUILD = "20261126""#))
+        #expect(text.contains(#"DEFAULT_APP_VERSION = "21.0""#))
+        #expect(text.contains(#"DEFAULT_APP_BUILD = "20261202""#))
     }
 
     @Test("H1 prepare_xcode_signing_bundle.py --overwrite succeeds normally and rejects Candidate/app symlinks")

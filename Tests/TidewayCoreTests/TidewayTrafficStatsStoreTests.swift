@@ -892,10 +892,10 @@ struct TidewayTrafficStatsStoreTests {
             let seedConn = TidewayTrafficConnectionSample(id: "seed-1", uploadBytes: 500, downloadBytes: 700, domain: "v1.test", network: "tcp")
             #expect(try seedStore.ingest(sessionID: "worker-V1", connections: [seedConn], at: now, flushImmediately: true))
 
-            let rawBytes = try Data(contentsOf: seedStore.persistenceURL)
-            var rawObj = try #require(try JSONSerialization.jsonObject(with: rawBytes) as? [String: Any])
-            rawObj.removeValue(forKey: "watermarks")
-            let v1Bytes = try JSONSerialization.data(withJSONObject: rawObj, options: [.sortedKeys])
+            let v1Bytes = try seedStore.exportLegacyV1JSON(includeWatermarks: false)
+            for suffix in ["", "-wal", "-shm"] {
+                try? FileManager.default.removeItem(atPath: seedStore.sqliteURL.path + suffix)
+            }
             try v1Bytes.write(to: seedStore.persistenceURL)
 
             let legacyStore = try TidewayTrafficStatsStore(dataRoot: dir, calendar: cal, now: now)
@@ -983,10 +983,8 @@ struct TidewayTrafficStatsStoreTests {
             let real = TidewayTrafficConnectionSample(id: "real-1", uploadBytes: 50, downloadBytes: 50, domain: "real.test", network: "tcp")
             #expect(try store.ingest(sessionID: "s1", connections: [real], at: now.addingTimeInterval(41), flushImmediately: true))
 
-            let raw = try Data(contentsOf: store.persistenceURL)
-            let obj = try #require(try JSONSerialization.jsonObject(with: raw) as? [String: Any])
-            let watermarks = try #require(obj["watermarks"] as? [String: Any])
-            #expect(watermarks.count <= 24_000)
+            let watermarkKeys = try store.persistedWatermarkKeys()
+            #expect(watermarkKeys.count <= 24_000)
         }
 
         // (c) normalizeRule edge cases
@@ -1260,13 +1258,11 @@ struct TidewayTrafficStatsStoreTests {
         }
 
         try store.ingest(sessionID: "s1", connections: batch, at: now, flushImmediately: true)
-        let data = try Data(contentsOf: store.persistenceURL)
-        let obj = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        let watermarks = try #require(obj["watermarks"] as? [String: Any])
+        let watermarks = Set(try store.persistedWatermarkKeys())
         // 100 open + at most 512 closed = 612 persisted watermarks
         #expect(watermarks.count == 612)
         for i in 0..<100 {
-            #expect(watermarks["s1:open-\(i)"] != nil)
+            #expect(watermarks.contains("s1:open-\(i)"))
         }
     }
 }

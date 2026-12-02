@@ -1477,6 +1477,31 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
         return ingestedAnyDelta
     }
 
+    public func persistedWatermarkKeys() throws -> [String] {
+        guard FileManager.default.fileExists(atPath: sqliteURL.path) else { return [] }
+        return try TidewayTrafficStatsSQLiteBridge.loadAll(from: sqliteURL).watermarks.keys.sorted()
+    }
+
+    public func exportLegacyV1JSON(includeWatermarks: Bool = false) throws -> Data {
+        let envelope: PersistedEnvelope = lock.withLock {
+            PersistedEnvelope(
+                schemaVersion: Self.currentSchemaVersion,
+                updatedAt: lastFlushedAt ?? Date(),
+                allTime: allTimeBucket,
+                dailyBuckets: dailyBuckets,
+                archivedMonthlyBuckets: archivedMonthlyBuckets,
+                processMetadata: processMetadata,
+                policyMetadata: policyMetadata,
+                protocolMetadata: protocolMetadata,
+                watermarks: includeWatermarks ? lastSeen : nil
+            )
+        }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(envelope)
+    }
+
     public func flush(at now: Date = Date()) throws {
         var batch: PersistenceBatch?
         lock.lock()
@@ -2521,10 +2546,10 @@ private enum TidewayTrafficStatsSQLiteBridge {
             throw TidewayError.unavailable("無法開啟流量統計 SQLite 資料庫：\(msg)")
         }
         _ = chmod(url.path, 0o600)
+        sqlite3_busy_timeout(handle, 5000)
         do {
             try exec(handle, "PRAGMA journal_mode = WAL;")
             try exec(handle, "PRAGMA synchronous = NORMAL;")
-            try exec(handle, "PRAGMA busy_timeout = 5000;")
             try exec(handle, """
                 CREATE TABLE IF NOT EXISTS store_meta (
                     key TEXT PRIMARY KEY,
@@ -2576,7 +2601,7 @@ private enum TidewayTrafficStatsSQLiteBridge {
             throw TidewayError.invalid("無法讀取流量統計 SQLite 資料庫")
         }
         defer { sqlite3_close_v2(handle) }
-        try exec(handle, "PRAGMA busy_timeout = 5000;")
+        sqlite3_busy_timeout(handle, 5000)
 
         // Verify database integrity via PRAGMA quick_check
         var quickCheckOK = false

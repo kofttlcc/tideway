@@ -41,9 +41,9 @@ struct V2017FallbackHardeningTests {
         return ProtoMessage.field(1, groupMsg)
     }
 
-    @Test("TidewayAboutInfo fallbackShortVersion is updated to 20.17")
+    @Test("TidewayAboutInfo fallbackShortVersion is updated to 21.0")
     func versionIs2017() {
-        #expect(TidewayAboutInfo.fallbackShortVersion == "20.17")
+        #expect(TidewayAboutInfo.fallbackShortVersion == "21.0")
     }
 
     @Test("NativeAPIGroup.read decodes pinned (field 7) and pinSupported (field 8) cleanly")
