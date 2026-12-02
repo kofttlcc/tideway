@@ -199,3 +199,85 @@ jobs:
       - name: Report final disk usage
         if: always()
         run: df -h /
+
+  package-release-installer:
+    name: Build & Package macOS ARM64 Installer (.pkg)
+    if: (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[run-macos]')) && inputs.run_mode != 'go-only'
+    needs: [go-core-build-and-test, swift-unit-and-e2e-tests]
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
+    timeout-minutes: 25
+    steps:
+      - name: Reclaim runner disk space for 14 GB SSD ceiling
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/local/share/dotnet "$HOME/.ghcup" /Library/Frameworks/Mono.framework 2>/dev/null || true
+          xcrun simctl delete unavailable 2>/dev/null || true
+          brew cleanup --prune=all 2>/dev/null || true
+          df -h /
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Download verified Go core artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: tideway-go-core-arm64
+          path: Vendor
+
+      - name: Restore executable permissions on Go core binaries
+        run: |
+          chmod +x Vendor/tideway-core-1.14.2/NativeCoreWorker Vendor/tideway-core-1.14.2/sing-box
+
+      - name: Build Release Swift products (-Osize, -dead_strip)
+        run: |
+          mkdir -p /tmp/tideway-shared-scratch/release
+          swift build -c release --package-path . --scratch-path /tmp/tideway-shared-scratch/release -j 2
+          ls -lh /tmp/tideway-shared-scratch/release/release/TidewayApp \
+                 /tmp/tideway-shared-scratch/release/release/NativeRuntimeAgent \
+                 /tmp/tideway-shared-scratch/release/release/NativeTUNHelper \
+                 /tmp/tideway-shared-scratch/release/release/ScriptWorker
+
+      - name: Package local self-use macOS .pkg installer and verify structure
+        run: |
+          DELIVERY_DIR=/tmp/tideway-shared-scratch/delivery
+          rm -rf "$DELIVERY_DIR"
+          python3 scripts/package_local_self_use.py \
+            --signing-mode ad-hoc \
+            --products /tmp/tideway-shared-scratch/release/release \
+            --destination "$DELIVERY_DIR"
+          python3 scripts/validate_signed_app.py \
+            --app "$DELIVERY_DIR/Tideway.app" \
+            --mode unsigned
+          mkdir -p "$DELIVERY_DIR/release-upload"
+          cp "$DELIVERY_DIR/Tideway-local-install.pkg" \
+             "$DELIVERY_DIR/Tideway-local-service-enable.pkg" \
+             "$DELIVERY_DIR/Tideway-local-service-disable.pkg" \
+             "$DELIVERY_DIR/Tideway-local-service-finalize.pkg" \
+             "$DELIVERY_DIR/local-package.json" \
+             "$DELIVERY_DIR/release-upload/"
+          (cd "$DELIVERY_DIR/release-upload" && shasum -a 256 *.pkg local-package.json > SHA256SUMS.txt)
+          cat <<'EOF' > "$DELIVERY_DIR/release-upload/INSTALL-README.txt"
+          汐流 (Tideway) macOS Apple Silicon (arm64) 本機自用安裝包說明
+          ============================================================
+          1. 本安裝包由 GitHub Actions Apple Silicon macOS 環境自動編譯並通過全部單元與端對端測試後打包。
+          2. 採用本機自用 ad-hoc Hardened Runtime 簽署（不含個人 Apple Developer 憑證），適用 macOS 13.0+ (Apple Silicon)。
+          3. 從瀏覽器下載解壓後，請在終端機執行：
+             xattr -dr com.apple.quarantine Tideway-local-install.pkg
+             sudo installer -pkg Tideway-local-install.pkg -target /
+          4. 如需檢驗檔案完整性，可執行：
+             shasum -a 256 -c SHA256SUMS.txt
+          EOF
+          ls -lh "$DELIVERY_DIR/release-upload/"
+
+      - name: Upload downloadable macOS ARM64 installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tideway-macos-arm64-installer
+          retention-days: 30
+          path: /tmp/tideway-shared-scratch/delivery/release-upload/
+
+      - name: Report final disk usage
+        if: always()
+        run: df -h /

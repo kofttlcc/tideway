@@ -341,7 +341,7 @@ struct Tier2R2Tests {
         #expect(sha256(schemaBytes) != manifest.schemaSHA256)
 
         // Verify canonical catalog-manifest & sing-box.schema.json parity, plus legacy resources.py if present locally
-        let issues = CatalogSchemaReader.validateCanonicalSchema()
+        let issues = try CatalogSchemaReader.verifySingleSchemaOnlyLayout()
         #expect(issues.isEmpty, "Canonical schema validation issues: \(issues.joined(separator: "; "))")
 
         let legacyResourcesScript = E2EEnvironment.repoRoot.appendingPathComponent("scripts/native-app/resources.py")
