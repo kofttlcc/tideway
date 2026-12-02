@@ -2316,7 +2316,7 @@ struct TidewayWatchdogAndLaunchAgentTests {
                         let count = queryCalls.value + 1
                         queryCalls.withValue { $0 = count }
                         if count == 1 {
-                            try? await Task.sleep(for: .milliseconds(80))
+                            try? await Task.sleep(for: .milliseconds(150))
                         }
                         return Self.makeHealthReport()
                     },
@@ -2338,14 +2338,20 @@ struct TidewayWatchdogAndLaunchAgentTests {
             watchdog.recordEngineStarted()
 
             // Sleep while notifyWakeToCore() is awaiting -> must NOT schedule debounced .wake audit.
+            let sleepHookFinished = LockBox(false)
             notifyWakeHook.withValue { hook in
                 hook = { @MainActor in
                     try? await Task.sleep(for: .milliseconds(30))
                     watchdog.handleSystemWillSleep()
+                    sleepHookFinished.withValue { $0 = true }
                 }
             }
             watchdog.handleSystemDidWake()
-            try await Task.sleep(for: .milliseconds(80))
+            let sleepHookDeadline = ContinuousClock.now + .seconds(2)
+            while !sleepHookFinished.value && ContinuousClock.now < sleepHookDeadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try await Task.sleep(for: .milliseconds(40))
             let hasDebounceAfterSleep = watchdog.hasScheduledDebouncedAudit
             #expect(hasDebounceAfterSleep == false)
 
@@ -2355,7 +2361,10 @@ struct TidewayWatchdogAndLaunchAgentTests {
             let periodicTask = Task { @MainActor in
                 await watchdog.performAuditAndHeal(trigger: .periodic)
             }
-            try await Task.sleep(for: .milliseconds(20))
+            let inFlightDeadline = ContinuousClock.now + .seconds(2)
+            while queryCalls.value < 1 && ContinuousClock.now < inFlightDeadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
             await watchdog.performAuditAndHeal(trigger: .channelDisconnected)
             await periodicTask.value
             #expect(queryCalls.value == 2)
