@@ -106,8 +106,8 @@ private struct LogbookCheckpoint: Codable, Equatable {
     }
 
     func isValid() throws -> Bool {
-        NativeLogbookCodec.validDigest(sha256)
-            && sha256 == NativeLogbookCodec.digest(try NativeLogbookCodec.encode(payload))
+        guard NativeLogbookCodec.validDigest(sha256) else { return false }
+        return sha256 == NativeLogbookCodec.digest(try NativeLogbookCodec.encode(payload))
     }
 }
 

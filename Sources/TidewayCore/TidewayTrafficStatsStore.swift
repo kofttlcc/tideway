@@ -1507,22 +1507,16 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
     }
 
     public func flushAsync(at now: Date = Date()) async throws {
-        var batch: PersistenceBatch?
-        lock.lock()
-        do {
+        let batch: PersistenceBatch? = try lock.withLock {
             if needsDiskHydration {
-                lock.unlock()
-                return
+                return nil
             }
             pruneOldDailyBuckets(referenceDate: latestIngestedDate ?? now)
             let dbMissing = !FileManager.default.fileExists(atPath: sqliteURL.path)
             if isDirty || dbMissing {
-                batch = try takePersistenceBatchLocked(at: now, forceFullRewrite: dbMissing)
+                return try takePersistenceBatchLocked(at: now, forceFullRewrite: dbMissing)
             }
-            lock.unlock()
-        } catch {
-            lock.unlock()
-            throw error
+            return nil
         }
 
         if let batch {
