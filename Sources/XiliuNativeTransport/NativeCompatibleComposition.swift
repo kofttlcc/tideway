@@ -38,7 +38,7 @@ package struct NativeCompatibleRegistry: Codable, Sendable {
         }
     }
 
-    package static func load(contents: URL) throws -> Self? {
+    package static func load(contents: URL, skipCoreBinaryInspect: Bool = false) throws -> Self? {
         let baseline = try NativeRuntimeManifest.load(contents: contents)
         let explicitPath = contents.appendingPathComponent("Resources/NativeCompositions.json")
         if FileManager.default.fileExists(atPath: explicitPath.path) {
@@ -78,7 +78,9 @@ package struct NativeCompatibleRegistry: Codable, Sendable {
             FileManager.default.fileExists(atPath: contents.appendingPathComponent($0).path)
         }) else { return nil }
         let coreBinary = contents.appendingPathComponent(corePath)
-        _ = try NativeCodePin.inspect(coreBinary, expectedSHA256: baseline.coreSHA256)
+        if !skipCoreBinaryInspect {
+            _ = try NativeCodePin.inspect(coreBinary, expectedSHA256: baseline.coreSHA256)
+        }
         let defaultID = baseline.distribution ?? "sing-box-\(baseline.coreVersion)"
         let entry = NativeCompatibleComposition(
             id: defaultID,

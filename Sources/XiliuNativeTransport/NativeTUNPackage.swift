@@ -55,13 +55,32 @@ package struct NativeTUNPackage:Codable,Sendable {
         }
         return result
     }
-    package func protectedCore(contents:URL,root:URL)throws->NativeCodePin {
+    package func protectedCore(
+        contents: URL,
+        root: URL,
+        verifiedLocalTrust: NativeLocalInstallation.Trust? = nil
+    ) throws -> NativeCodePin {
         if NativeLocalInstallation.isLocalContents(contents) {
-            let authorization=try authorization(contents)
-            guard authorization.local != nil,root.path==NativeLocalInstallation.state.path else{throw NativeRuntimeFailure("localStateMismatch","本機 root 狀態位置不符")}
-            let fd=try NativeLocalInstallation.protectedFD(root,directory:true);defer{close(fd)}
-            var value=stat();guard fstat(fd,&value)==0,value.st_mode&0o077==0 else{throw NativeRuntimeFailure("localStateUnsafe","本機狀態葉須為 root-only 0700")}
-            return try NativeLocalInstallation.inspectComponent(contents.appendingPathComponent("Resources/native-sing-box"),identifier:"local.xiliu.native.core",sha256:coreSHA256,cdhash:coreCDHash)
+            let localTrust: NativeLocalInstallation.Trust?
+            if let verifiedLocalTrust {
+                localTrust = verifiedLocalTrust
+            } else {
+                localTrust = try authorization(contents).local
+            }
+            guard localTrust != nil, root.path == NativeLocalInstallation.state.path else {
+                throw NativeRuntimeFailure("localStateMismatch", "本機 root 狀態位置不符")
+            }
+            let fd = try NativeLocalInstallation.protectedFD(root, directory: true); defer { close(fd) }
+            var value = stat()
+            guard fstat(fd, &value) == 0, value.st_mode & 0o077 == 0 else {
+                throw NativeRuntimeFailure("localStateUnsafe", "本機狀態葉須為 root-only 0700")
+            }
+            return try NativeLocalInstallation.inspectComponent(
+                contents.appendingPathComponent("Resources/native-sing-box"),
+                identifier: "local.xiliu.native.core",
+                sha256: coreSHA256,
+                cdhash: coreCDHash
+            )
         }
         _ = try authenticate(contents)
         let source=contents.appendingPathComponent("Resources/native-sing-box"),destination=root.appendingPathComponent("core-"+coreSHA256)

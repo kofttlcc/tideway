@@ -1,6 +1,7 @@
 import Foundation
 import Darwin
 import Security
+import CryptoKit
 import XiliuCore
 
 // Installer-owned policy. No request, environment variable, or command argument
@@ -244,29 +245,108 @@ package enum NativeLocalInstallation {
         try inspectComponentPolicy(url, identifier: identifier, sha256: sha256, cdhash: cdhash, signing: nil)
     }
 
+    private final class ConcurrentVerifyAccumulator: @unchecked Sendable {
+        private let lock = NSLock()
+        private var firstError: Error?
+        private var identities: [String: Identity] = [:]
+
+        func hasError() -> Bool {
+            lock.withLock { firstError != nil }
+        }
+
+        func recordError(_ error: Error) {
+            lock.withLock {
+                if firstError == nil { firstError = error }
+            }
+        }
+
+        func recordIdentity(_ path: String, _ identity: Identity) {
+            lock.withLock {
+                identities[path] = identity
+            }
+        }
+
+        func finish() throws -> [String: Identity] {
+            try lock.withLock {
+                if let firstError { throw firstError }
+                return identities
+            }
+        }
+    }
+
+    private static func digestAndIdentityFromProtectedFD(
+        _ fd: Int32,
+        url: URL,
+        expectedBytes: Int,
+        expectedMode: UInt16
+    ) throws -> (sha256: String, identity: Identity) {
+        var before = stat()
+        guard fstat(fd, &before) == 0,
+              before.st_size == expectedBytes,
+              before.st_mode & 0o777 == expectedMode else {
+            throw NativeRuntimeFailure("localFileChanged", "已安裝檔案大小或權限不符：" + url.lastPathComponent)
+        }
+        var hasher = SHA256()
+        var buffer = [UInt8](repeating: 0, count: 65536)
+        var total: Int64 = 0
+        while true {
+            let n = read(fd, &buffer, buffer.count)
+            if n < 0 && errno == EINTR { continue }
+            guard n >= 0 else {
+                throw NativeRuntimeFailure("assetUnavailable", "核對安裝檔案讀取失敗：" + url.lastPathComponent)
+            }
+            if n == 0 { break }
+            total += Int64(n)
+            guard total <= before.st_size else {
+                throw NativeRuntimeFailure("localFileChanged", "已安裝檔案在讀取期間增長：" + url.lastPathComponent)
+            }
+            buffer.withUnsafeBytes { raw in
+                hasher.update(bufferPointer: UnsafeRawBufferPointer(start: raw.baseAddress, count: n))
+            }
+        }
+        var after = stat(), named = stat()
+        guard total == before.st_size,
+              fstat(fd, &after) == 0,
+              lstat(url.path, &named) == 0,
+              named.st_mode & S_IFMT == S_IFREG,
+              before.st_dev == after.st_dev, before.st_ino == after.st_ino,
+              before.st_size == after.st_size,
+              before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
+              before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec,
+              before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec,
+              before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec,
+              named.st_dev == before.st_dev, named.st_ino == before.st_ino else {
+            throw NativeRuntimeFailure("localFileChanged", "已安裝檔案在驗證期間改變：" + url.lastPathComponent)
+        }
+        let identity = try Identity(fd, directory: false)
+        let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return (digest, identity)
+    }
+
     private static func inspectComponentPolicy(
         _ url: URL,
         identifier: String,
         sha256: String,
         cdhash: String,
-        signing: NativeSigningPolicy.Installation?
+        signing: NativeSigningPolicy.Installation?,
+        preverifiedSHA256: String? = nil
     ) throws -> NativeCodePin {
-        let pin = try NativeCodePin.inspect(url, expectedSHA256: sha256)
-        guard pin.cdhash == cdhash else {
-            throw NativeRuntimeFailure("localCodeChanged", "已安裝元件 CDHash 不符")
-        }
         var code: SecStaticCode?
         var information: CFDictionary?
         var compiled: SecRequirement?
         let policy = signing ?? (NativeDevelopmentTeam.expected.map { NativeSigningPolicy.Installation(mode: "development", team: $0) })
         let requirement = try NativeSigningPolicy.requirement(identifier: identifier, cdhash: cdhash, policy: policy)
+        let checkFlags = SecCSFlags(rawValue: kSecCSStrictValidate | (NativeDevelopmentTeam.expected != nil ? (UInt32(1) << 31) : 0))
         guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess,
               let code,
               SecRequirementCreateWithString(requirement as CFString, [], &compiled) == errSecSuccess,
               let compiled,
-              SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate), compiled) == errSecSuccess,
+              SecStaticCodeCheckValidity(code, checkFlags, compiled) == errSecSuccess,
               SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
               let dictionary = information as? [String: Any],
+              let unique = dictionary[kSecCodeInfoUnique as String] as? Data,
+              unique.count == 20,
+              unique.map({ String(format: "%02x", $0) }).joined() == cdhash,
               let flags = dictionary[kSecCodeInfoFlags as String] as? NSNumber,
               flags.uint32Value & 0x10000 != 0,
               dictionary[kSecCodeInfoIdentifier as String] as? String == identifier else {
@@ -278,7 +358,26 @@ package enum NativeLocalInstallation {
             team: policy?.team,
             worker: false
         )
-        return .init(binary: url, sha256: sha256, cdhash: cdhash, requirement: requirement, statFingerprint: pin.statFingerprint)
+        let statFingerprint: NativeFileStatFingerprint?
+        if let preverifiedSHA256 {
+            guard preverifiedSHA256 == sha256 else {
+                throw NativeRuntimeFailure("identityMismatch", "固定核心 SHA-256 不符")
+            }
+            guard let fp = NativeFileStatFingerprint.capture(url) else {
+                throw NativeRuntimeFailure("assetChanged", "元件檔案狀態指紋無法確認")
+            }
+            statFingerprint = fp
+        } else {
+            let (digest, fp) = try NativeFiles.digestAndFingerprint(url)
+            guard digest == sha256 else {
+                throw NativeRuntimeFailure("identityMismatch", "固定核心 SHA-256 不符")
+            }
+            guard NativeFileStatFingerprint.capture(url) == fp else {
+                throw NativeRuntimeFailure("assetChanged", "元件檔案在驗證期間改變")
+            }
+            statFingerprint = fp
+        }
+        return .init(binary: url, sha256: sha256, cdhash: cdhash, requirement: requirement, statFingerprint: statFingerprint)
     }
 
     package static func verify(contents candidate: URL) throws -> Trust {
@@ -346,49 +445,85 @@ package enum NativeLocalInstallation {
         func relative(_ path: String) -> Bool {
             !path.hasPrefix("/") && !path.isEmpty && path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
         }
+        var identities = [String: Identity]()
+        identities.reserveCapacity(definition.files.count + definition.directories.count + 2)
+
         for (path, mode) in definition.directories {
             guard relative(path) else {
                 throw NativeRuntimeFailure("localManifestInvalid", "安裝清單目錄越界")
             }
-            let fd = try protectedFD(targetVersion.appendingPathComponent(path), directory: true)
+            let dirURL = targetVersion.appendingPathComponent(path)
+            let fd = try protectedFD(dirURL, directory: true)
             defer { close(fd) }
             var value = stat()
             guard fstat(fd, &value) == 0, value.st_mode & 0o777 == mode else {
                 throw NativeRuntimeFailure("localModeChanged", "安裝目錄權限不符")
             }
+            identities[dirURL.path] = try Identity(fd, directory: true)
         }
-        for (path, record) in definition.files {
+
+        let fileEntries = Array(definition.files)
+        for (path, record) in fileEntries {
             guard relative(path), record.sha256.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else {
                 throw NativeRuntimeFailure("localManifestInvalid", "安裝清單檔案越界")
             }
+        }
+        let fileAccumulator = ConcurrentVerifyAccumulator()
+        DispatchQueue.concurrentPerform(iterations: fileEntries.count) { index in
+            if fileAccumulator.hasError() { return }
+            let (path, record) = fileEntries[index]
             let url = targetVersion.appendingPathComponent(path)
-            let fd = try protectedFD(url, directory: false)
-            defer { close(fd) }
-            var value = stat()
-            guard fstat(fd, &value) == 0,
-                  value.st_size == record.bytes,
-                  value.st_mode & 0o777 == record.mode,
-                  try NativeFiles.digest(url) == record.sha256 else {
-                throw NativeRuntimeFailure("localFileChanged", "已安裝檔案、權限或 SHA-256 不符：" + path)
+            do {
+                let fd = try protectedFD(url, directory: false)
+                defer { close(fd) }
+                let (digest, identity) = try digestAndIdentityFromProtectedFD(
+                    fd,
+                    url: url,
+                    expectedBytes: record.bytes,
+                    expectedMode: record.mode
+                )
+                guard digest == record.sha256 else {
+                    throw NativeRuntimeFailure("localFileChanged", "已安裝檔案、權限或 SHA-256 不符：" + path)
+                }
+                fileAccumulator.recordIdentity(url.path, identity)
+            } catch {
+                fileAccumulator.recordError(error)
             }
         }
-        for (name, layout) in expected {
+        for (k, v) in try fileAccumulator.finish() {
+            identities[k] = v
+        }
+
+        let componentSpecs: [(name: String, item: Component)] = try expected.map { (name, layout) in
             guard let item = definition.components[name],
                   item.path == layout.0,
                   item.identifier == layout.1,
                   definition.files[item.path]?.sha256 == item.sha256 else {
                 throw NativeRuntimeFailure("localCompositionMismatch", "本機信任清單的固定元件組合不符")
             }
-            _ = try inspectComponentPolicy(
-                targetVersion.appendingPathComponent(item.path),
-                identifier: item.identifier,
-                sha256: item.sha256,
-                cdhash: item.cdhash,
-                signing: effectiveSigning
-            )
+            return (name, item)
         }
+        let componentAccumulator = ConcurrentVerifyAccumulator()
+        DispatchQueue.concurrentPerform(iterations: componentSpecs.count) { index in
+            if componentAccumulator.hasError() { return }
+            let spec = componentSpecs[index]
+            do {
+                _ = try inspectComponentPolicy(
+                    targetVersion.appendingPathComponent(spec.item.path),
+                    identifier: spec.item.identifier,
+                    sha256: spec.item.sha256,
+                    cdhash: spec.item.cdhash,
+                    signing: effectiveSigning,
+                    preverifiedSHA256: spec.item.sha256
+                )
+            } catch {
+                componentAccumulator.recordError(error)
+            }
+        }
+        _ = try componentAccumulator.finish()
+
         if effectiveSigning?.mode == "development" {
-            _ = try NativeCompatibleRegistry.load(contents: targetContents)
+            _ = try NativeCompatibleRegistry.load(contents: targetContents, skipCoreBinaryInspect: true)
         }
         let tun = try NativeTUNPackage.load(targetContents)
         guard tun.coreSHA256 == definition.components["core"]!.sha256,
@@ -416,12 +551,8 @@ package enum NativeLocalInstallation {
                 throw NativeRuntimeFailure("localUnlistedFile", "已安裝 App 出現未核定項目")
             }
         }
-        var identities = [String: Identity]()
-        let paths = definition.files.keys.map { (targetVersion.appendingPathComponent($0), false) }
-            + definition.directories.keys.map { (targetVersion.appendingPathComponent($0), true) }
-            + [(targetManifest, false)]
-            + (installedDaemon ? [(daemon, false)] : [])
-        for (path, directory) in paths {
+        let extraPaths: [(URL, Bool)] = [(targetManifest, false)] + (installedDaemon ? [(daemon, false)] : [])
+        for (path, directory) in extraPaths {
             let fd = try protectedFD(path, directory: directory)
             defer { close(fd) }
             identities[path.path] = try Identity(fd, directory: directory)

@@ -166,7 +166,9 @@ public final class ProcessExecutionObservation:@unchecked Sendable {
             guard count>=0 else {throw XiliuError.unavailable("process executable read")}
             if count==0 {break}
             total+=Int64(count);guard total<=before.st_size else {throw XiliuError.conflict("process executable grew")}
-            hasher.update(data:Data(buffer.prefix(count)))
+            buffer.withUnsafeBytes { raw in
+                hasher.update(bufferPointer: UnsafeRawBufferPointer(start: raw.baseAddress, count: count))
+            }
         }
         guard total==before.st_size,fstat(fd,&after)==0,lstat(url.path,&named)==0,
               before.st_dev==after.st_dev,before.st_ino==after.st_ino,before.st_size==after.st_size,

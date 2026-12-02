@@ -91,9 +91,12 @@ struct NativeDataRestoreMapping: Codable, Sendable {
     }
     private var stores:URL{dataRoot.appendingPathComponent("documents",isDirectory:true)}
     init(dataRoot:URL){self.dataRoot=dataRoot}
+    private var logbookStartTask: Task<Void, Never>?
     func cancelActiveWorkForClose() async {
         _tideway?.cancelObservationAutoReconnect()
         _tideway?.cancelSubscriptionAutoRefresh()
+        await logbookStartTask?.value
+        logbookStartTask = nil
         await scripts.cancelAndJoin()
         await modules.cancelAndJoin()
         _ = await overlays.cancelAndJoin()
@@ -117,10 +120,12 @@ struct NativeDataRestoreMapping: Codable, Sendable {
             try FileManager.default.createDirectory(at:dataRoot,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
             try FileManager.default.createDirectory(at:stores,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
             runtime.logbook=logbook;runtime.observation.logbook=logbook;tools.logbook=logbook;scripts.logbook=logbook
-            await logbook.start()
+            logbookStartTask = Task { @MainActor [weak self] in
+                await self?.logbook.start()
+            }
             let contents = Bundle.main.bundleURL.appendingPathComponent("Contents")
             if cachedDefaultRegistry == nil {
-                cachedDefaultRegistry = try? NativeCompatibleRegistry.load(contents: contents)
+                cachedDefaultRegistry = try? NativeCompatibleRegistry.load(contents: contents, skipCoreBinaryInspect: true)
             }
             let index=dataRoot.appendingPathComponent("documents.json")
             if FileManager.default.fileExists(atPath:index.path){documents=try JSONDecoder().decode([NativeAppDocument].self,from:Data(contentsOf:index))}

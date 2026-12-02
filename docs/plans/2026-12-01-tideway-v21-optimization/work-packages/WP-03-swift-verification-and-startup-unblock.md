@@ -8,7 +8,7 @@
 | **Downstream** | `WP-04`（後續 UI／觀測面優化可在此極速冷啟動基線上展開） |
 | **Branch** | `feat/tideway-v21-upgrade` |
 | **Standard Commit Message** | `perf(swift): deduplicate installation/worker verification, zero-copy SHA-256, and unblock app startup` |
-| **Status** | `PENDING` |
+| **Status** | `DONE (REMOTE-STATIC-VERIFIED)` |
 
 ---
 

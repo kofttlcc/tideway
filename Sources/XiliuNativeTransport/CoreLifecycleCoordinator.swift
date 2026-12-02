@@ -1415,6 +1415,40 @@ package actor CoreLifecycleCoordinator {
         )
     }
 
+    private struct WorkerPinCacheKey: Hashable, Sendable {
+        let path: String
+        let expectedSHA256: String?
+    }
+
+    private struct WorkerPinCacheEntry: Sendable {
+        let pin: NativeCodePin
+        let fingerprint: NativeFileStatFingerprint
+    }
+
+    private final class WorkerPinCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [WorkerPinCacheKey: WorkerPinCacheEntry] = [:]
+
+        func lookup(_ key: WorkerPinCacheKey) -> WorkerPinCacheEntry? {
+            lock.withLock { entries[key] }
+        }
+
+        func store(_ key: WorkerPinCacheKey, entry: WorkerPinCacheEntry) {
+            lock.withLock {
+                if entries.count >= 16 {
+                    entries.removeAll(keepingCapacity: true)
+                }
+                entries[key] = entry
+            }
+        }
+
+        func invalidate(_ key: WorkerPinCacheKey) {
+            lock.withLock { _ = entries.removeValue(forKey: key) }
+        }
+    }
+
+    private static let workerPinCache = WorkerPinCache()
+
     package static func resolveWorkerPin(manifest: NativeRuntimeManifest, contents: URL?) throws -> NativeCodePin? {
         guard let contents else { return nil }
         let workerURL = contents.appendingPathComponent("Helpers/NativeCoreWorker")
@@ -1425,7 +1459,22 @@ package actor CoreLifecycleCoordinator {
             }
             return nil
         }
-        return try NativeCodePin.inspect(workerURL, expectedSHA256: manifest.workerSHA256)
+        let key = WorkerPinCacheKey(path: workerURL.standardizedFileURL.path, expectedSHA256: manifest.workerSHA256)
+        if let cached = workerPinCache.lookup(key),
+           let liveFingerprint = NativeFileStatFingerprint.capture(workerURL),
+           liveFingerprint == cached.fingerprint {
+            do {
+                try cached.pin.revalidate()
+                return cached.pin
+            } catch {
+                workerPinCache.invalidate(key)
+            }
+        }
+        let pin = try NativeCodePin.inspect(workerURL, expectedSHA256: manifest.workerSHA256)
+        if let fingerprint = pin.statFingerprint {
+            workerPinCache.store(key, entry: WorkerPinCacheEntry(pin: pin, fingerprint: fingerprint))
+        }
+        return pin
     }
 
     package func runWorkerCheckCLI(

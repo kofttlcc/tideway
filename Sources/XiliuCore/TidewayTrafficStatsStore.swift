@@ -1165,6 +1165,7 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
     private var isDirty = false
     private var lastPersistedAt: Date?
     private var _lastRecoveryWarning: String?
+    private var needsDiskHydration = false
 
     public var lastRecoveryWarning: String? {
         lock.lock()
@@ -1177,7 +1178,8 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
         fileName: String = TidewayTrafficStatsStore.defaultFileName,
         flushDebounceInterval: TimeInterval = 60.0,
         calendar: Calendar = .current,
-        now: Date = Date()
+        now: Date = Date(),
+        deferDiskLoad: Bool = false
     ) throws {
         self.dataRoot = dataRoot
         self.persistenceURL = dataRoot.appendingPathComponent(fileName)
@@ -1185,7 +1187,28 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
         self.calendar = calendar
 
         try Self.ensurePrivateDirectory(dataRoot)
+        if deferDiskLoad {
+            self.needsDiskHydration = true
+        } else {
+            try loadFromDisk(at: now)
+        }
+    }
+
+    /// Loads persisted JSON state from disk if initialized with `deferDiskLoad: true`.
+    /// Safe to invoke from any background thread; idempotent once hydrated.
+    @discardableResult
+    public func hydrateFromDiskIfNeeded(at now: Date = Date()) throws -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return try hydrateFromDiskLocked(at: now)
+    }
+
+    @discardableResult
+    private func hydrateFromDiskLocked(at now: Date) throws -> Bool {
+        guard needsDiskHydration else { return false }
+        needsDiskHydration = false
         try loadFromDisk(at: now)
+        return true
     }
 
     // MARK: - Ingestion, Session Lifecycle, Flush & Reset
@@ -1208,6 +1231,7 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
     ) throws -> Bool {
         lock.lock()
         defer { lock.unlock() }
+        try hydrateFromDiskLocked(at: now)
 
         let cleanSessionID = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveSessionID = cleanSessionID.isEmpty ? "default" : cleanSessionID
@@ -1327,6 +1351,7 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
     public func flush(at now: Date = Date()) throws {
         lock.lock()
         defer { lock.unlock() }
+        if needsDiskHydration { return }
         pruneOldDailyBuckets(referenceDate: latestIngestedDate ?? now)
         if isDirty || !FileManager.default.fileExists(atPath: persistenceURL.path) {
             try writeEnvelopeLocked(at: now)
@@ -1340,6 +1365,7 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
     ) throws {
         lock.lock()
         defer { lock.unlock() }
+        needsDiskHydration = false
 
         allTimeBucket = PersistedBucket()
         dailyBuckets.removeAll()

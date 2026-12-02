@@ -283,13 +283,19 @@ package actor NativeTUNService {
         contents: URL,
         root: URL,
         core: NativeCodePin,
+        verifiedLocalTrust: NativeLocalInstallation.Trust? = nil,
         diagnosticLogURL: URL? = nil,
         diagnosticLogMaxBytes: Int = 1_048_576,
         uptimeClock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         wallClock: @escaping @Sendable () -> Date = { Date() }
     ) throws {
         let preparedNetwork = try NativeTUNNetwork(root: root)
-        let installed = NativeLocalInstallation.isLocalContents(contents) ? try NativeLocalInstallation.verify(contents: contents) : nil
+        let installed: NativeLocalInstallation.Trust?
+        if let verifiedLocalTrust {
+            installed = verifiedLocalTrust
+        } else {
+            installed = NativeLocalInstallation.isLocalContents(contents) ? try NativeLocalInstallation.verify(contents: contents) : nil
+        }
         let initialUptime = uptimeClock()
         let initialWall = wallClock()
         self.contents = contents
@@ -2098,9 +2104,9 @@ package final class NativeTUNServiceListener: NSObject, NSXPCListenerDelegate, @
             expectedRequirement: authorization.requirement("helper", info: packageInfo)
         )
         let root = try authorization.local != nil ? NativeLocalInstallation.state : NativeTUNPackage.rootDirectory()
-        let core = try packageInfo.protectedCore(contents: contents, root: root)
+        let core = try packageInfo.protectedCore(contents: contents, root: root, verifiedLocalTrust: authorization.local)
         self.root = root
-        owner = try NativeTUNService(contents: contents, root: root, core: core)
+        owner = try NativeTUNService(contents: contents, root: root, core: core, verifiedLocalTrust: authorization.local)
         agentRequirement = try authorization.requirement("agent", info: packageInfo)
         super.init()
         listener.delegate = self

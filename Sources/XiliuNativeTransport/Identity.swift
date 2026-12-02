@@ -115,16 +115,14 @@ package struct NativeCodePin: Sendable {
     }
     private static func inspectPolicy(_ binary: URL, expectedSHA256: String?, legacy: Bool) throws -> Self {
         var code: SecStaticCode?
-        guard SecStaticCodeCreateWithPath(binary as CFURL, [], &code) == errSecSuccess, let code,
-              SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate), nil) == errSecSuccess else {
-            throw NativeRuntimeFailure("identityMismatch", "元件簽署無效：" + binary.lastPathComponent)
-        }
         var information: CFDictionary?
-        guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
-              let dictionary = information as? [String: Any], let unique = dictionary[kSecCodeInfoUnique as String] as? Data,
-              unique.count == 20 else { throw NativeRuntimeFailure("identityMismatch", "元件 CDHash 無效") }
-        let (digest, statFingerprint) = try NativeFiles.digestAndFingerprint(binary)
-        if let expectedSHA256, digest != expectedSHA256 { throw NativeRuntimeFailure("identityMismatch", "固定核心 SHA-256 不符") }
+        guard SecStaticCodeCreateWithPath(binary as CFURL, [], &code) == errSecSuccess, let code,
+              SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
+              let dictionary = information as? [String: Any],
+              let unique = dictionary[kSecCodeInfoUnique as String] as? Data,
+              unique.count == 20 else {
+            throw NativeRuntimeFailure("identityMismatch", "元件簽署或 CDHash 無效：" + binary.lastPathComponent)
+        }
         let cdhash = unique.map { String(format: "%02x", $0) }.joined()
         let requirement = try NativeSigningPolicy.codeRequirement(binary, information: dictionary, cdhash: cdhash, legacy: legacy)
         // CSCommon.h kSecCSConsiderExpiration = 1U << 31; Xcode 27 Swift
@@ -133,6 +131,10 @@ package struct NativeCodePin: Sendable {
         guard SecRequirementCreateWithString(requirement as CFString, [], &compiled) == errSecSuccess, let compiled,
               SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate | (NativeDevelopmentTeam.expected != nil && !legacy ? (UInt32(1) << 31) : 0)), compiled) == errSecSuccess else {
             throw NativeRuntimeFailure("identityMismatch", "元件不符固定 Team／identifier／CDHash 或憑證已過期")
+        }
+        let (digest, statFingerprint) = try NativeFiles.digestAndFingerprint(binary)
+        if let expectedSHA256, digest != expectedSHA256 {
+            throw NativeRuntimeFailure("identityMismatch", "固定核心 SHA-256 不符")
         }
         guard NativeFileStatFingerprint.capture(binary) == statFingerprint else {
             throw NativeRuntimeFailure("assetChanged", "元件檔案在驗證期間改變")
@@ -210,7 +212,9 @@ package enum NativeFiles {
             guard n >= 0 else { throw NativeRuntimeFailure("assetUnavailable", "核對檔案讀取失敗") }
             if n == 0 { break }
             total += Int64(n); guard total <= before.st_size else { throw NativeRuntimeFailure("assetChanged", "核對檔案增長") }
-            hasher.update(data: Data(buffer.prefix(n)))
+            buffer.withUnsafeBytes { raw in
+                hasher.update(bufferPointer: UnsafeRawBufferPointer(start: raw.baseAddress, count: n))
+            }
         }
         guard let fingerprint = NativeFileStatFingerprint.capture(fd: fd, stat: before),
               total == before.st_size, fstat(fd, &after) == 0, lstat(url.path, &named) == 0,

@@ -33,6 +33,84 @@ private struct LogbookBudget: Codable, Equatable {
     let confirmationID: UUID
     let confirmedAtMilliseconds: Int64
 }
+package enum NativeLogbookRotationPolicy: Sendable {
+    case automatic
+    case manualOnly
+}
+
+private struct LogbookRotationAnchor: Codable, Equatable {
+    let schemaVersion: Int
+    let storeID: UUID
+    let firstRetainedSegmentIndex: UInt64
+    let baseSequence: UInt64
+    let baseDigest: String
+    let prunedSegmentCount: UInt64
+    let prunedBytes: UInt64
+}
+
+private struct LogbookFileIdentityRecord: Codable, Equatable {
+    let device: Int32
+    let inode: UInt64
+    let size: Int64
+    let modifiedSeconds: Int64
+    let modifiedNanos: Int64
+    let changedSeconds: Int64
+    let changedNanos: Int64
+
+    init(_ id: NativeLogbookFileIdentity) {
+        self.device = id.device
+        self.inode = id.inode
+        self.size = id.size
+        self.modifiedSeconds = id.modifiedSeconds
+        self.modifiedNanos = id.modifiedNanos
+        self.changedSeconds = id.changedSeconds
+        self.changedNanos = id.changedNanos
+    }
+
+    func matches(_ id: NativeLogbookFileIdentity) -> Bool {
+        device == id.device && inode == id.inode && size == id.size
+            && modifiedSeconds == id.modifiedSeconds && modifiedNanos == id.modifiedNanos
+            && changedSeconds == id.changedSeconds && changedNanos == id.changedNanos
+    }
+}
+
+private struct LogbookSealedSegmentSummary: Codable, Equatable {
+    let index: UInt64
+    let name: String
+    let identity: LogbookFileIdentityRecord
+    let startSequence: UInt64
+    let endSequence: UInt64
+    let startDigest: String
+    let endDigest: String
+    let recordCount: UInt64
+}
+
+private struct LogbookCheckpointPayload: Codable, Equatable {
+    let schemaVersion: Int
+    let storeID: UUID
+    let firstRetainedSegmentIndex: UInt64
+    let sealedThroughSegment: UInt64
+    let lastSequence: UInt64
+    let lastDigest: String
+    let totalSealedRecords: UInt64
+    let segments: [LogbookSealedSegmentSummary]
+}
+
+private struct LogbookCheckpoint: Codable, Equatable {
+    let payload: LogbookCheckpointPayload
+    let sha256: String
+
+    init(_ payload: LogbookCheckpointPayload) throws {
+        self.payload = payload
+        self.sha256 = NativeLogbookCodec.digest(try NativeLogbookCodec.encode(payload))
+    }
+
+    func isValid() throws -> Bool {
+        NativeLogbookCodec.validDigest(sha256)
+            && sha256 == NativeLogbookCodec.digest(try NativeLogbookCodec.encode(payload))
+    }
+}
+
 package struct NativeLogbookEvidenceRef: Equatable, Sendable {
     package let evidenceID: UUID?
     package let evidenceSHA256: String?
@@ -49,6 +127,8 @@ private struct LogbookSegmentBound: Equatable {
     let startSequence: UInt64
     var endSequence: UInt64
     let startDigest: String
+    var endDigest: String
+    var recordCount: UInt64
 }
 private struct LogbookReplay {
     var lastSequence: UInt64 = 0
@@ -67,6 +147,11 @@ private struct LogbookReplay {
     var segmentBounds: [LogbookSegmentBound] = []
     var defaultPageRecords: [NativeLogbookRecord] = []
     var defaultPageMatching: UInt64 = 0
+    var nextSegmentIndex: UInt64 = 1
+    var firstRetainedSegmentIndex: UInt64 = 1
+    var prunedSegmentCount: UInt64 = 0
+    var prunedBytes: UInt64 = 0
+    var evidenceIndexComplete: Bool = true
     mutating func issue(_ kind: NativeLogbookIssueKind, segment: UInt64, offset: Int, mayContinue: Bool) {
         issueCount = issueCount == UInt64.max ? UInt64.max : issueCount + 1
         if issues.count < 64 { issues.append(.init(segmentIndex: segment, kind: kind, byteOffset: offset, persistenceMayContinue: mayContinue)) }
@@ -85,10 +170,19 @@ package struct NativeLogbookTestFaults: Sendable {
 
 /// One process/writer per owned directory. Enqueue is bounded; the caller schedules flush away from the UI actor.
 package final class NativeDurableLogbook: @unchecked Sendable {
+    private static let rotationAnchorName = "rotation-anchor-v1.json"
+    private static let checkpointName = "checkpoint-v1.json"
+    private static let tempRotationAnchorName = ".rotation-anchor-v1.tmp"
+    private static let tempCheckpointName = ".checkpoint-v1.tmp"
+    private static let controlFileNames: Set<String> = [
+        "owner-v1.json", "writer.lock", rotationAnchorName, checkpointName
+    ]
+
     private let lock = NSLock()
     private let directory: NativeLogbookDirectory
     private let owner: LogbookOwner
     private let lockFD: Int32
+    private let rotationPolicy: NativeLogbookRotationPolicy
     private var limits: NativeLogbookLimits
     private var state: NativeLogbookState = .ready
     private var acceptingEvents = true
@@ -105,6 +199,11 @@ package final class NativeDurableLogbook: @unchecked Sendable {
     private var retainedBytes = 0
     private var segmentCount = 0
     private var controlCount = 0
+    private var firstRetainedSegmentIndex: UInt64 = 1
+    private var nextSegmentIndex: UInt64 = 1
+    private var prunedSegmentCount: UInt64 = 0
+    private var prunedBytes: UInt64 = 0
+    private var evidenceIndexComplete: Bool = true
     private var inventory: [String: NativeLogbookFileIdentity] = [:]
     private var evidenceIndex: [UUID: NativeLogbookEvidenceRef] = [:]
     private var segmentBounds: [LogbookSegmentBound] = []
@@ -121,7 +220,12 @@ package final class NativeDurableLogbook: @unchecked Sendable {
     package func setTestFaults(_ value: NativeLogbookTestFaults) { lock.withLock { testFaults = value } }
     #endif
     package var ownership: NativeLogbookOwnership { owner.ownership }
-    package init(directory url: URL, mode: NativeLogbookOpenMode, limits requestedLimits: NativeLogbookLimits = .init()) throws {
+    package init(
+        directory url: URL,
+        mode: NativeLogbookOpenMode,
+        limits requestedLimits: NativeLogbookLimits = .init(),
+        rotationPolicy: NativeLogbookRotationPolicy = .automatic
+    ) throws {
         try requestedLimits.validate()
         guard url.isFileURL else { throw NativeLogbookFailure(.unsafePath, "store URL") }
         let path = url.path
@@ -153,16 +257,38 @@ package final class NativeDurableLogbook: @unchecked Sendable {
             try root.checkDescriptor(writer, name: "writer.lock", expectedSize: Self.lockBytes(marker.ownership.storeID).count)
             guard flock(writer, LOCK_EX | LOCK_NB) == 0 else { throw NativeLogbookFailure(.io, "writer already active", errno) }
         } catch { Darwin.close(writer); throw error }
-        directory = root; owner = marker; limits = requestedLimits; lockFD = writer
+        directory = root; owner = marker; limits = requestedLimits; lockFD = writer; self.rotationPolicy = rotationPolicy
+        if case .reopen = mode {
+            if let existing = try? root.names(maximum: marker.initialLimits.maximumSegments + 72) {
+                for staleTemp in [Self.tempRotationAnchorName, Self.tempCheckpointName] where existing.contains(staleTemp) {
+                    try? root.unlinkFile(staleTemp)
+                }
+            }
+        }
         let replay: LogbookReplay
         do {
-            replay = try Self.replay(root, owner: marker, filter: nil)
+            replay = try Self.replay(
+                root,
+                owner: marker,
+                filter: nil,
+                allowCheckpointFastPath: true,
+                allowOverBudgetForAutoRotate: rotationPolicy == .automatic
+            )
             adopt(replay)
         } catch let failure as NativeLogbookFailure {
             state = .readFailure; lastFailure = failure; return
         } catch { state = .readFailure; lastFailure = .init(.io, "initial replay"); return }
         if !replay.mayContinue { state = .readFailure; lastFailure = .init(.headerMismatch, "replay integrity"); return }
-        do { try openNewSegment() }
+        do {
+            if rotationPolicy == .automatic && (retainedBytes + 2048 > limits.maximumRetainedBytes || segmentCount >= limits.maximumSegments) {
+                _ = try rotateOldestSegmentsIfNeeded(requiredBytes: 4096)
+            }
+            if retainedBytes > limits.maximumRetainedBytes {
+                state = .capacityFull
+                return
+            }
+            try openNewSegment()
+        }
         catch let failure as NativeLogbookFailure { state = .ioFailure; lastFailure = failure }
         catch { state = .ioFailure; lastFailure = .init(.io, "initial segment creation") }
     }
@@ -179,9 +305,15 @@ package final class NativeDurableLogbook: @unchecked Sendable {
         guard value.utf8.count == 16, value.utf8.allSatisfy({ (48...57).contains($0) }), let number = UInt64(value), number > 0 else { return nil }
         return number
     }
-    private static func replay(_ root: NativeLogbookDirectory, owner: LogbookOwner, filter: NativeLogbookFilter?) throws -> LogbookReplay {
+    private static func replay(
+        _ root: NativeLogbookDirectory,
+        owner: LogbookOwner,
+        filter: NativeLogbookFilter?,
+        allowCheckpointFastPath: Bool = false,
+        allowOverBudgetForAutoRotate: Bool = false
+    ) throws -> LogbookReplay {
         let initial = owner.initialLimits
-        let names = try root.names(maximum: initial.maximumSegments + 66)
+        let names = try root.names(maximum: initial.maximumSegments + 72)
         var result = LogbookReplay(); result.maximumRetainedBytes = initial.maximumRetainedBytes
         var segments: [(UInt64, String)] = [], budgets: [(UInt64, String)] = []
         guard names.contains("owner-v1.json"), names.contains("writer.lock") else { throw NativeLogbookFailure(.ownershipMismatch, "metadata missing") }
@@ -192,7 +324,7 @@ package final class NativeDurableLogbook: @unchecked Sendable {
         for name in names {
             if let index = index(name, prefix: "segment-v1-", suffix: ".jsonl") { segments.append((index, name)) }
             else if let index = index(name, prefix: "budget-v1-", suffix: ".json") { budgets.append((index, name)) }
-            else if name != "owner-v1.json", name != "writer.lock" { throw NativeLogbookFailure(.externalConflict, "unexpected store file") }
+            else if !controlFileNames.contains(name) { throw NativeLogbookFailure(.externalConflict, "unexpected store file") }
             let value = try root.fileStat(name)
             guard value.st_size <= 1_073_741_824, result.retainedBytes <= 1_073_741_824 - Int(value.st_size)
             else { throw NativeLogbookFailure(.resourceLimit, "retained hard ceiling") }
@@ -212,15 +344,86 @@ package final class NativeDurableLogbook: @unchecked Sendable {
             result.maximumRetainedBytes = budget.maximumBytes
         }
         result.controlCount = budgets.count; result.segmentCount = segments.count
-        guard result.retainedBytes <= result.maximumRetainedBytes else { throw NativeLogbookFailure(.resourceLimit, "retained configured limit") }
+        if !allowOverBudgetForAutoRotate {
+            guard result.retainedBytes <= result.maximumRetainedBytes else { throw NativeLogbookFailure(.resourceLimit, "retained configured limit") }
+        }
+        if names.contains(rotationAnchorName) {
+            let anchorData = try root.read(rotationAnchorName, maximumBytes: 4096)
+            let anchor: LogbookRotationAnchor
+            do { anchor = try JSONDecoder().decode(LogbookRotationAnchor.self, from: anchorData) }
+            catch { throw NativeLogbookFailure(.ownershipMismatch, "rotation anchor decode") }
+            guard anchor.schemaVersion == 1,
+                  anchor.storeID == owner.ownership.storeID,
+                  anchor.firstRetainedSegmentIndex >= 1,
+                  NativeLogbookCodec.validDigest(anchor.baseDigest),
+                  try NativeLogbookCodec.encode(anchor) == anchorData else {
+                throw NativeLogbookFailure(.ownershipMismatch, "rotation anchor identity")
+            }
+            result.firstRetainedSegmentIndex = anchor.firstRetainedSegmentIndex
+            result.lastSequence = anchor.baseSequence
+            result.lastDigest = anchor.baseDigest
+            result.prunedSegmentCount = anchor.prunedSegmentCount
+            result.prunedBytes = anchor.prunedBytes
+        }
+        var replayStartOffset = 0
+        if allowCheckpointFastPath, filter == nil, names.contains(checkpointName), !segments.isEmpty {
+            if let cpData = try? root.read(checkpointName, maximumBytes: 4 * 1024 * 1024),
+               let checkpoint = try? JSONDecoder().decode(LogbookCheckpoint.self, from: cpData),
+               (try? checkpoint.isValid()) == true,
+               checkpoint.payload.schemaVersion == 1,
+               checkpoint.payload.storeID == owner.ownership.storeID,
+               checkpoint.payload.firstRetainedSegmentIndex == result.firstRetainedSegmentIndex,
+               !checkpoint.payload.segments.isEmpty,
+               checkpoint.payload.segments.count <= segments.count,
+               NativeLogbookCodec.validDigest(checkpoint.payload.lastDigest) {
+                var allMatched = true
+                for (i, summary) in checkpoint.payload.segments.enumerated() {
+                    let expectedIndex = result.firstRetainedSegmentIndex + UInt64(i)
+                    let diskSeg = segments[i]
+                    guard summary.index == expectedIndex,
+                          diskSeg.0 == expectedIndex,
+                          summary.name == diskSeg.1,
+                          let diskID = result.inventory[summary.name],
+                          summary.identity.matches(diskID),
+                          NativeLogbookCodec.validDigest(summary.startDigest),
+                          NativeLogbookCodec.validDigest(summary.endDigest) else {
+                        allMatched = false
+                        break
+                    }
+                }
+                if allMatched, let lastSummary = checkpoint.payload.segments.last,
+                   lastSummary.index == checkpoint.payload.sealedThroughSegment,
+                   lastSummary.endSequence == checkpoint.payload.lastSequence,
+                   lastSummary.endDigest == checkpoint.payload.lastDigest {
+                    result.segmentBounds = checkpoint.payload.segments.map {
+                        LogbookSegmentBound(
+                            index: $0.index,
+                            name: $0.name,
+                            startSequence: $0.startSequence,
+                            endSequence: $0.endSequence,
+                            startDigest: $0.startDigest,
+                            endDigest: $0.endDigest,
+                            recordCount: $0.recordCount
+                        )
+                    }
+                    result.lastSequence = checkpoint.payload.lastSequence
+                    result.lastDigest = checkpoint.payload.lastDigest
+                    result.defaultPageMatching = checkpoint.payload.totalSealedRecords
+                    result.evidenceIndexComplete = false
+                    replayStartOffset = checkpoint.payload.segments.count
+                }
+            }
+        }
         let decoder = JSONDecoder()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let defaultLimit = 256
-        for (offset, item) in segments.enumerated() {
-            guard item.0 == UInt64(offset + 1) else { result.issue(.sequenceMismatch, segment: item.0, offset: 0, mayContinue: false); break }
+        for offset in replayStartOffset..<segments.count {
+            let item = segments[offset]
+            guard item.0 == result.firstRetainedSegmentIndex + UInt64(offset) else { result.issue(.sequenceMismatch, segment: item.0, offset: 0, mayContinue: false); break }
             let segStartSeq = result.lastSequence
             let segStartDigest = result.lastDigest
+            var segRecordCount: UInt64 = 0
             let data = try root.read(item.1, maximumBytes: initial.maximumSegmentBytes)
             var lineOffset = 0
             let lines = data.split(separator: 10, omittingEmptySubsequences: false)
@@ -255,6 +458,7 @@ package final class NativeDurableLogbook: @unchecked Sendable {
                           record.outcome != .observedSuccess || record.context.hasCompleteReceiptIdentity
                     else { result.issue(.sequenceMismatch, segment: item.0, offset: lineOffset, mayContinue: false); break }
                     result.lastSequence = record.sequence
+                    segRecordCount += 1
                     let priorCount = result.evidenceIndex[record.eventID]?.count ?? 0
                     result.evidenceIndex[record.eventID] = .init(
                         evidenceID: record.context.evidenceID,
@@ -263,7 +467,7 @@ package final class NativeDurableLogbook: @unchecked Sendable {
                     )
                     if filter == nil {
                         result.defaultPageMatching += 1
-                        if result.defaultPageRecords.count < defaultLimit { result.defaultPageRecords.append(record) }
+                        if result.evidenceIndexComplete && result.defaultPageRecords.count < defaultLimit { result.defaultPageRecords.append(record) }
                     }
                     if let filter, filter.accepts(record) {
                         result.matchingRecords += 1
@@ -274,9 +478,22 @@ package final class NativeDurableLogbook: @unchecked Sendable {
             }
             if !hadHeader && data.isEmpty { result.issue(.truncatedTail, segment: item.0, offset: 0, mayContinue: false) }
             if !result.mayContinue { break }
-            result.segmentBounds.append(.init(index: item.0, name: item.1, startSequence: segStartSeq, endSequence: result.lastSequence, startDigest: segStartDigest))
+            result.segmentBounds.append(.init(
+                index: item.0,
+                name: item.1,
+                startSequence: segStartSeq,
+                endSequence: result.lastSequence,
+                startDigest: segStartDigest,
+                endDigest: result.lastDigest,
+                recordCount: segRecordCount
+            ))
         }
-        guard Set(try root.names(maximum: initial.maximumSegments + 66)) == Set(result.inventory.keys)
+        if let lastSeg = segments.last {
+            result.nextSegmentIndex = lastSeg.0 + 1
+        } else {
+            result.nextSegmentIndex = result.firstRetainedSegmentIndex
+        }
+        guard Set(try root.names(maximum: initial.maximumSegments + 72)) == Set(result.inventory.keys)
         else { throw NativeLogbookFailure(.externalConflict, "replay inventory changed") }
         for (name, identity) in result.inventory {
             guard NativeLogbookFileIdentity(try root.fileStat(name)) == identity
@@ -358,15 +575,20 @@ package final class NativeDurableLogbook: @unchecked Sendable {
     private func adopt(_ replay: LogbookReplay) {
         lastSequence = replay.lastSequence; lastDigest = replay.lastDigest; retainedBytes = replay.retainedBytes
         segmentCount = replay.segmentCount; controlCount = replay.controlCount; inventory = replay.inventory
+        firstRetainedSegmentIndex = replay.firstRetainedSegmentIndex
+        nextSegmentIndex = replay.nextSegmentIndex
+        prunedSegmentCount = replay.prunedSegmentCount
+        prunedBytes = replay.prunedBytes
+        evidenceIndexComplete = replay.evidenceIndexComplete
         evidenceIndex = replay.evidenceIndex
         segmentBounds = replay.segmentBounds
         initialDefaultRecords = replay.defaultPageRecords
         initialDefaultMatching = replay.defaultPageMatching
-        initialDefaultValid = replay.mayContinue
+        initialDefaultValid = replay.mayContinue && replay.evidenceIndexComplete
         limits.maximumRetainedBytes = replay.maximumRetainedBytes; readIssues = replay.issues; readIssueCount = replay.issueCount
     }
     private func verifyInventory() throws {
-        let names = try directory.names(maximum: owner.initialLimits.maximumSegments + 66)
+        let names = try directory.names(maximum: owner.initialLimits.maximumSegments + 72)
         guard Set(names) == Set(inventory.keys) else { throw NativeLogbookFailure(.externalConflict, "store file inventory changed") }
         for name in names {
             guard NativeLogbookFileIdentity(try directory.fileStat(name)) == inventory[name]
@@ -376,16 +598,122 @@ package final class NativeDurableLogbook: @unchecked Sendable {
     private func updateIdentity(_ name: String) throws { inventory[name] = .init(try directory.fileStat(name)) }
     private func sealCurrent() { if currentFD >= 0 { Darwin.close(currentFD); currentFD = -1 }; currentName = ""; currentBytes = 0 }
     private func releaseWriter() { if !writerReleased { flock(lockFD, LOCK_UN); Darwin.close(lockFD); writerReleased = true } }
+    private func atomicWriteControlFile(name: String, tempName: String, data: Data) throws {
+        let existingNames = try directory.names(maximum: owner.initialLimits.maximumSegments + 72)
+        if existingNames.contains(tempName) {
+            try directory.unlinkFile(tempName)
+        }
+        try directory.writeNew(tempName, data: data)
+        try directory.renameFile(from: tempName, to: name)
+        try updateIdentity(name)
+    }
+    private func writeCheckpointLocked() throws {
+        let sealedCount = currentFD >= 0 ? max(0, segmentBounds.count - 1) : segmentBounds.count
+        guard sealedCount > 0 else { return }
+        var summaries: [LogbookSealedSegmentSummary] = []
+        summaries.reserveCapacity(sealedCount)
+        var totalRecords: UInt64 = 0
+        for bound in segmentBounds.prefix(sealedCount) {
+            guard let id = inventory[bound.name] else { return }
+            summaries.append(.init(
+                index: bound.index,
+                name: bound.name,
+                identity: .init(id),
+                startSequence: bound.startSequence,
+                endSequence: bound.endSequence,
+                startDigest: bound.startDigest,
+                endDigest: bound.endDigest,
+                recordCount: bound.recordCount
+            ))
+            totalRecords += bound.recordCount
+        }
+        guard let lastSealed = summaries.last else { return }
+        let payload = LogbookCheckpointPayload(
+            schemaVersion: 1,
+            storeID: owner.ownership.storeID,
+            firstRetainedSegmentIndex: firstRetainedSegmentIndex,
+            sealedThroughSegment: lastSealed.index,
+            lastSequence: lastSealed.endSequence,
+            lastDigest: lastSealed.endDigest,
+            totalSealedRecords: totalRecords,
+            segments: summaries
+        )
+        let checkpoint = try LogbookCheckpoint(payload)
+        let data = try NativeLogbookCodec.encode(checkpoint)
+        let previousSize = Int(inventory[Self.checkpointName]?.size ?? 0)
+        let projectedBytes = max(0, retainedBytes - previousSize) + data.count
+        guard projectedBytes <= limits.maximumRetainedBytes else { return }
+        try atomicWriteControlFile(name: Self.checkpointName, tempName: Self.tempCheckpointName, data: data)
+        retainedBytes = projectedBytes
+    }
+    @discardableResult
+    private func rotateOldestSegmentsIfNeeded(requiredBytes: Int) throws -> Bool {
+        guard rotationPolicy == .automatic else { return false }
+        let needsByteRoom = retainedBytes + requiredBytes > limits.maximumRetainedBytes
+        let needsSegmentSlot = segmentCount >= limits.maximumSegments
+        guard needsByteRoom || needsSegmentSlot else { return false }
+
+        let maxPrunable = max(0, segmentBounds.count - 1)
+        guard maxPrunable >= 1 else { return false }
+
+        let targetFreeBytes = max(requiredBytes, limits.maximumRetainedBytes / 10)
+        var pruneCount = 0
+        var freedBytes = 0
+        while pruneCount < maxPrunable {
+            let needMoreBytes = (retainedBytes - freedBytes + targetFreeBytes) > limits.maximumRetainedBytes
+            let needMoreSlots = (segmentCount - pruneCount) >= limits.maximumSegments
+            if !needMoreBytes && !needMoreSlots { break }
+            let seg = segmentBounds[pruneCount]
+            freedBytes += Int(inventory[seg.name]?.size ?? 0)
+            pruneCount += 1
+        }
+        guard pruneCount > 0, pruneCount < segmentBounds.count else { return false }
+
+        let nextFirst = segmentBounds[pruneCount]
+        let anchor = LogbookRotationAnchor(
+            schemaVersion: 1,
+            storeID: owner.ownership.storeID,
+            firstRetainedSegmentIndex: nextFirst.index,
+            baseSequence: nextFirst.startSequence,
+            baseDigest: nextFirst.startDigest,
+            prunedSegmentCount: prunedSegmentCount + UInt64(pruneCount),
+            prunedBytes: prunedBytes + UInt64(freedBytes)
+        )
+        let anchorData = try NativeLogbookCodec.encode(anchor)
+        let oldAnchorSize = Int(inventory[Self.rotationAnchorName]?.size ?? 0)
+        // Step 1: Durably commit anchor BEFORE unlinking oldest segments so crash mid-rotation stays valid.
+        try atomicWriteControlFile(name: Self.rotationAnchorName, tempName: Self.tempRotationAnchorName, data: anchorData)
+        retainedBytes = max(0, retainedBytes - oldAnchorSize) + anchorData.count
+
+        // Step 2: Unlink pruned oldest segments and update in-memory state.
+        for i in 0..<pruneCount {
+            let seg = segmentBounds[i]
+            let size = Int(inventory[seg.name]?.size ?? 0)
+            try directory.unlinkFile(seg.name)
+            inventory.removeValue(forKey: seg.name)
+            retainedBytes = max(0, retainedBytes - size)
+        }
+        segmentBounds.removeFirst(pruneCount)
+        segmentCount -= pruneCount
+        firstRetainedSegmentIndex = nextFirst.index
+        prunedSegmentCount = anchor.prunedSegmentCount
+        prunedBytes = anchor.prunedBytes
+        initialDefaultValid = false
+        try? writeCheckpointLocked()
+        return true
+    }
     private func openNewSegment() throws {
         try verifyInventory()
-        guard segmentCount < limits.maximumSegments else { state = .segmentLimit; return }
         guard lastSequence < UInt64.max else { state = .segmentLimit; return }
-        let index = UInt64(segmentCount + 1)
+        let index = nextSegmentIndex
         let frame = try LogbookFrame(.init(schemaVersion: 1, kind: .header, previousSHA256: lastDigest,
                                           header: .init(storeID: owner.ownership.storeID, segmentID: UUID(), segmentIndex: index, nextSequence: lastSequence + 1), record: nil))
         let bytes = try frame.line()
+        _ = try rotateOldestSegmentsIfNeeded(requiredBytes: bytes.count + 4096)
+        guard segmentCount < limits.maximumSegments else { state = .segmentLimit; return }
         guard bytes.count <= limits.maximumRetainedBytes - retainedBytes else { state = .capacityFull; return }
         sealCurrent()
+        try? writeCheckpointLocked()
         let name = Self.segmentName(index), descriptor = try directory.createFile(name)
         do {
             try NativeLogbookDirectory.writeAll(descriptor, bytes)
@@ -393,8 +721,8 @@ package final class NativeDurableLogbook: @unchecked Sendable {
             try directory.checkDescriptor(descriptor, name: name, expectedSize: bytes.count); try directory.sync()
             let priorDigest = lastDigest
             currentFD = descriptor; currentName = name; currentBytes = bytes.count
-            retainedBytes += bytes.count; segmentCount += 1; lastDigest = frame.sha256; try updateIdentity(name)
-            segmentBounds.append(.init(index: index, name: name, startSequence: lastSequence, endSequence: lastSequence, startDigest: priorDigest))
+            retainedBytes += bytes.count; segmentCount += 1; nextSegmentIndex = index + 1; lastDigest = frame.sha256; try updateIdentity(name)
+            segmentBounds.append(.init(index: index, name: name, startSequence: lastSequence, endSequence: lastSequence, startDigest: priorDigest, endDigest: frame.sha256, recordCount: 0))
         } catch { Darwin.close(descriptor); throw error }
     }
     private func drop(_ reason: NativeLogbookDropReason, count: Int = 1) {
@@ -459,6 +787,9 @@ package final class NativeDurableLogbook: @unchecked Sendable {
                         // Rotation changes the chain head, so the record frame must be rebuilt.
                         bytes = try LogbookFrame(.init(schemaVersion: 1, kind: .record, previousSHA256: lastDigest, header: nil, record: record)).line()
                     }
+                    if bytes.count > limits.maximumRetainedBytes - retainedBytes {
+                        _ = try rotateOldestSegmentsIfNeeded(requiredBytes: bytes.count)
+                    }
                     guard bytes.count <= limits.maximumRetainedBytes - retainedBytes else { state = .capacityFull; sealCurrent(); break }
                     guard currentFD >= 0 else { throw NativeLogbookFailure(.io, "missing append descriptor") }
                     try directory.checkDescriptor(currentFD, name: currentName, expectedSize: currentBytes)
@@ -481,6 +812,8 @@ package final class NativeDurableLogbook: @unchecked Sendable {
                     )
                     if !segmentBounds.isEmpty {
                         segmentBounds[segmentBounds.count - 1].endSequence = record.sequence
+                        segmentBounds[segmentBounds.count - 1].endDigest = committed.sha256
+                        segmentBounds[segmentBounds.count - 1].recordCount += 1
                     }
                     initialDefaultValid = false
                     queuedBytes -= entry.estimate; queue.removeFirst(); persisted += 1
@@ -526,6 +859,17 @@ package final class NativeDurableLogbook: @unchecked Sendable {
                 if state == .ready || state == .capacityFull || state == .segmentLimit {
                     try verifyInventory()
                     try directory.checkAttached()
+                    if !evidenceIndexComplete {
+                        let fullReplay = try Self.replay(directory, owner: owner, filter: nil, allowCheckpointFastPath: false)
+                        readIssues = fullReplay.issues; readIssueCount = fullReplay.issueCount
+                        if !fullReplay.mayContinue {
+                            state = .readFailure; lastFailure = .init(.headerMismatch, "query replay integrity"); sealCurrent(); drop(.readFailure, count: queue.count); queue.removeAll(keepingCapacity: true); queuedBytes = 0
+                        } else {
+                            evidenceIndex = fullReplay.evidenceIndex
+                            segmentBounds = fullReplay.segmentBounds
+                            evidenceIndexComplete = true
+                        }
+                    }
                     var result: [UUID: NativeLogbookEvidenceRef] = [:]
                     result.reserveCapacity(eventIDs.count)
                     for id in eventIDs {
@@ -603,7 +947,17 @@ package final class NativeDurableLogbook: @unchecked Sendable {
         lock.withLock { acceptingEvents = false }
         let result = await flush(cancellation: cancellation)
         return lock.withLock {
-            if queue.isEmpty { state = .closed; sealCurrent(); releaseWriter(); exportPending = nil; spacePending = nil }
+            if queue.isEmpty {
+                let canCheckpoint = (state == .ready || state == .capacityFull || state == .segmentLimit)
+                sealCurrent()
+                if canCheckpoint {
+                    try? writeCheckpointLocked()
+                }
+                state = .closed
+                releaseWriter()
+                exportPending = nil
+                spacePending = nil
+            }
             return .init(persistedRecords: result.persistedRecords, pendingRecords: queue.count, cancelled: result.cancelled, state: state)
         }
     }

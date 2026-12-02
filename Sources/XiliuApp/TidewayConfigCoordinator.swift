@@ -426,6 +426,7 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
     private var wasEngineRunningForConnectivity: Bool = false
 
     private(set) var trafficStatsStore: TidewayTrafficStatsStore?
+    private var trafficStatsLoadTask: Task<Void, Never>?
     private var rootCancellables: Set<AnyCancellable> = []
     private var watchdogCancellable: AnyCancellable?
     private var observationReconnectTask: Task<Void, Never>?
@@ -544,7 +545,22 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
         self.lastObservedDocumentID = workspace.activeDocument?.id
         self.wasEngineRunningForConnectivity = (workspace.runtime.receipt?.worker?.alive ?? workspace.runtime.receipt?.currentWorker?.alive) == true
         do {
-            self.trafficStatsStore = try TidewayTrafficStatsStore(dataRoot: workspace.dataRoot)
+            let store = try TidewayTrafficStatsStore(dataRoot: workspace.dataRoot, deferDiskLoad: true)
+            self.trafficStatsStore = store
+            self.trafficStatsLoadTask = Task.detached(priority: .utility) { [weak self] in
+                do {
+                    let hydrated = try store.hydrateFromDiskIfNeeded()
+                    if hydrated {
+                        await MainActor.run { [weak self] in
+                            self?.refreshTrafficStatsSnapshot()
+                        }
+                    }
+                } catch {
+                    await MainActor.run { [weak self] in
+                        self?.workspace.record("trafficStatsStore async hydrate failed: \(error)")
+                    }
+                }
+            }
         } catch {
             self.trafficStatsStore = nil
             workspace.record("trafficStatsStore init failed: \(error)")
