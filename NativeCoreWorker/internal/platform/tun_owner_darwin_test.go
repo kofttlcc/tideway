@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -107,6 +108,7 @@ func TestTUNOwnerSingleTransferAndZeroLeakOnAbort(t *testing.T) {
 	}
 
 	owned := &OwnedTUNFD{fd: dupFD}
+	owned.lastVerifiedNano.Store(time.Now().UnixNano())
 	var observedFD int
 	if err := owned.WithDescriptor(func(fd int) error {
 		observedFD = fd
@@ -116,6 +118,12 @@ func TestTUNOwnerSingleTransferAndZeroLeakOnAbort(t *testing.T) {
 	}
 	if observedFD != dupFD {
 		t.Fatalf("WithDescriptor observed fd=%d, want %d", observedFD, dupFD)
+	}
+
+	// Verify expired revalidation interval fails closed when kernel identity mismatches.
+	owned.lastVerifiedNano.Store(0)
+	if err := owned.WithDescriptor(func(int) error { return nil }); err == nil || !strings.Contains(err.Error(), "ownedTUNIdentityChanged") {
+		t.Fatalf("expected ownedTUNIdentityChanged on expired revalidation of non-utun fd, got: %v", err)
 	}
 
 	// First close releases descriptor; second close must be idempotent.
