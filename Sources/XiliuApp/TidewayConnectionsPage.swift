@@ -141,6 +141,126 @@ struct TidewayConnectionsPage: View {
 }
 
 @MainActor
+private final class TidewayConnectionsListCache {
+    private struct Key: Equatable {
+        let revision: UInt64
+        let isActive: Bool
+        let filter: TidewayTrafficFilterCriteria
+    }
+    private var activeKey: Key?
+    private var activeResult: [NativeAPIConnection] = []
+    private var closedKey: Key?
+    private var closedResult: [NativeAPIConnection] = []
+
+    func resolved(
+        observation: NativeAppObservation,
+        tideway: TidewayConfigCoordinator,
+        isActive: Bool
+    ) -> [NativeAPIConnection] {
+        let key = Key(revision: observation.connectionsRevision, isActive: isActive, filter: tideway.connectionsFilter)
+        if isActive, activeKey == key { return activeResult }
+        if !isActive, closedKey == key { return closedResult }
+
+        let source: [NativeAPIConnection] = observation.connections.values.filter { conn in
+            isActive ? (conn.closedAt == 0) : (conn.closedAt > 0)
+        }
+        let filter = tideway.connectionsFilter
+        let filtered = source.filter { conn in
+            let sample = tideway.cachedTrafficSample(from: conn)
+            let normalized = TidewayTrafficNormalizer.normalize(sample)
+            return filter.matchesNormalized(
+                normalized,
+                extraSearchFields: [
+                    conn.id,
+                    conn.destination,
+                    conn.source,
+                    conn.outbound,
+                    conn.userName ?? "",
+                    conn.processID.map(String.init) ?? ""
+                ]
+            )
+        }
+        let sorted = TidewayConnectionsPage.sortConnections(filtered, isActive: isActive, order: filter.sortOrder, tideway: tideway)
+        if isActive {
+            activeKey = key
+            activeResult = sorted
+        } else {
+            closedKey = key
+            closedResult = sorted
+        }
+        return sorted
+    }
+}
+
+@MainActor
+private struct TidewayConnectionsTelemetryBar: View {
+    @ObservedObject var telemetry: TidewayTelemetryStore
+    @ObservedObject var tideway: TidewayConfigCoordinator
+    @Binding var showResetStatsAlert: Bool
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Button {
+                tideway.openOverview()
+            } label: {
+                Label("總覽", systemImage: "chevron.left")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .accessibilityIdentifier("tideway-connections-back-overview")
+
+            HStack(spacing: 10) {
+                Label {
+                    HStack(spacing: 8) {
+                        Text("↑ \(TidewayFormatters.speed(telemetry.currentUpSpeed))")
+                            .foregroundColor(.teal)
+                        Text("↓ \(TidewayFormatters.speed(telemetry.currentDownSpeed))")
+                            .foregroundColor(.blue)
+                    }
+                    .font(.system(.caption, design: .monospaced).weight(.semibold))
+                } icon: {
+                    Image(systemName: "waveform.path.ecg")
+                        .foregroundColor(.secondary)
+                }
+
+                Divider()
+                    .frame(height: 14)
+
+                Button {
+                    tideway.connectionsSubTab = .stats
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("累積（\(tideway.selectedStatsWindow.shortDisplayName)）：")
+                            .foregroundColor(.secondary)
+                        Text("↑ \(TidewayFormatters.byteCount(telemetry.totalUpBytes))")
+                            .foregroundColor(.primary)
+                        Text("↓ \(TidewayFormatters.byteCount(telemetry.totalDownBytes))")
+                            .foregroundColor(.primary)
+                    }
+                    .font(.system(.caption, design: .monospaced))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("tideway-connections-cumulative-badge")
+            }
+
+            Spacer()
+
+            Button(role: .destructive) {
+                showResetStatsAlert = true
+            } label: {
+                Label("重置統計", systemImage: "arrow.counterclockwise")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .accessibilityIdentifier("tideway-connections-reset-stats")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.45))
+    }
+}
+
+@MainActor
 private struct TidewayConnectionsObserverView: View {
     @ObservedObject var observation: NativeAppObservation
     @ObservedObject var tideway: TidewayConfigCoordinator
@@ -151,6 +271,7 @@ private struct TidewayConnectionsObserverView: View {
     @SwiftUI.State private var showResetStatsAlert: Bool = false
     @SwiftUI.State private var quickRuleTargetPolicy: String = "Proxy"
     @SwiftUI.State private var quickRuleFeedback: (message: String, isWarning: Bool)? = nil
+    @SwiftUI.State private var listCache = TidewayConnectionsListCache()
 
     private enum LogLevelFilter: String, CaseIterable, Identifiable {
         case all = "全部"
@@ -225,64 +346,11 @@ private struct TidewayConnectionsObserverView: View {
     }
 
     private var telemetryHeaderBar: some View {
-        HStack(spacing: 14) {
-            Button {
-                tideway.openOverview()
-            } label: {
-                Label("總覽", systemImage: "chevron.left")
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .accessibilityIdentifier("tideway-connections-back-overview")
-
-            HStack(spacing: 10) {
-                Label {
-                    HStack(spacing: 8) {
-                        Text("↑ \(TidewayFormatters.speed(tideway.currentUpSpeed))")
-                            .foregroundColor(.teal)
-                        Text("↓ \(TidewayFormatters.speed(tideway.currentDownSpeed))")
-                            .foregroundColor(.blue)
-                    }
-                    .font(.system(.caption, design: .monospaced).weight(.semibold))
-                } icon: {
-                    Image(systemName: "waveform.path.ecg")
-                        .foregroundColor(.secondary)
-                }
-
-                Divider()
-                    .frame(height: 14)
-
-                Button {
-                    tideway.connectionsSubTab = .stats
-                } label: {
-                    HStack(spacing: 6) {
-                        Text("累積（\(tideway.selectedStatsWindow.shortDisplayName)）：")
-                            .foregroundColor(.secondary)
-                        Text("↑ \(TidewayFormatters.byteCount(tideway.totalUpBytes))")
-                            .foregroundColor(.primary)
-                        Text("↓ \(TidewayFormatters.byteCount(tideway.totalDownBytes))")
-                            .foregroundColor(.primary)
-                    }
-                    .font(.system(.caption, design: .monospaced))
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("tideway-connections-cumulative-badge")
-            }
-
-            Spacer()
-
-            Button(role: .destructive) {
-                showResetStatsAlert = true
-            } label: {
-                Label("重置統計", systemImage: "arrow.counterclockwise")
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .accessibilityIdentifier("tideway-connections-reset-stats")
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.45))
+        TidewayConnectionsTelemetryBar(
+            telemetry: tideway.telemetry,
+            tideway: tideway,
+            showResetStatsAlert: $showResetStatsAlert
+        )
     }
 
     private var toolbar: some View {
@@ -413,7 +481,7 @@ private struct TidewayConnectionsObserverView: View {
                     Label("斷開全部", systemImage: "xmark.circle")
                 }
                 .buttonStyle(.bordered)
-                .disabled(!observation.canMutate || observation.activeConnections.isEmpty)
+                .disabled(!observation.canMutate || observation.activeConnectionCount == 0)
 
             case .closed:
                 Text("\(filteredClosedConnections.count) 筆紀錄")
@@ -516,50 +584,12 @@ private struct TidewayConnectionsObserverView: View {
         .buttonStyle(.plain)
     }
 
-    private var activeConnectionsList: [NativeAPIConnection] {
-        observation.activeConnections
-    }
-
-    private var closedConnectionsList: [NativeAPIConnection] {
-        let activeIDs = Set(observation.activeConnections.map(\.id))
-        return observation.connections.values
-            .filter { $0.closedAt > 0 || !activeIDs.contains($0.id) }
-    }
-
     private var filteredActiveConnections: [NativeAPIConnection] {
-        filterAndSortConnections(activeConnectionsList, isActive: true)
+        listCache.resolved(observation: observation, tideway: tideway, isActive: true)
     }
 
     private var filteredClosedConnections: [NativeAPIConnection] {
-        filterAndSortConnections(closedConnectionsList, isActive: false)
-    }
-
-    private func filterAndSortConnections(_ source: [NativeAPIConnection], isActive: Bool) -> [NativeAPIConnection] {
-        let filter = tideway.connectionsFilter
-        let filtered = source.filter { conn in
-            let sample = tideway.cachedTrafficSample(from: conn)
-            let normalized = TidewayTrafficNormalizer.normalize(sample)
-            return filter.matchesNormalized(
-                normalized,
-                extraSearchFields: [
-                    conn.id,
-                    conn.destination,
-                    conn.source,
-                    conn.outbound,
-                    conn.userName ?? "",
-                    conn.processID.map(String.init) ?? ""
-                ]
-            )
-        }
-        return sortConnections(filtered, isActive: isActive, order: filter.sortOrder)
-    }
-
-    private func sortConnections(
-        _ connections: [NativeAPIConnection],
-        isActive: Bool,
-        order: TidewayTrafficSortOrder
-    ) -> [NativeAPIConnection] {
-        TidewayConnectionsPage.sortConnections(connections, isActive: isActive, order: order, tideway: tideway)
+        listCache.resolved(observation: observation, tideway: tideway, isActive: false)
     }
 
     private func groupedConnections(
@@ -572,9 +602,6 @@ private struct TidewayConnectionsObserverView: View {
 
     private var selectedConnection: NativeAPIConnection? {
         guard let id = selectedConnectionID else { return nil }
-        if let active = observation.activeConnections.first(where: { $0.id == id }) {
-            return active
-        }
         return observation.connections[id]
     }
 
@@ -833,14 +860,15 @@ private struct TidewayConnectionsObserverView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             VStack(alignment: .leading, spacing: 2) {
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.primary.opacity(0.08))
-                        Capsule().fill(Color.accentColor.opacity(0.8))
-                            .frame(width: max(3, geo.size.width * ratio))
-                    }
+                let clampedRatio = min(1.0, max(0.02, ratio))
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.08))
+                    Capsule()
+                        .fill(Color.accentColor.opacity(0.8))
+                        .scaleEffect(x: clampedRatio, y: 1.0, anchor: .leading)
                 }
                 .frame(height: 5)
+                .clipShape(Capsule())
                 Text(String(format: "%.1f%%", sharePct))
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundColor(.secondary)
@@ -1176,7 +1204,7 @@ private struct TidewayConnectionsObserverView: View {
             packages: conn.packages
         )
         let identity = resolved.identity
-        let isStillActive = observation.activeConnections.contains { $0.id == conn.id }
+        let isStillActive = observation.connections[conn.id]?.closedAt == 0
         let userDisplay: String = {
             var parts: [String] = []
             if let userName = identity.userName { parts.append(userName) }

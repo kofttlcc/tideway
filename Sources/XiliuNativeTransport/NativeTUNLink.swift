@@ -597,6 +597,7 @@ package final class NativeTUNWorker: NativeWorker, @unchecked Sendable {
     private var cached: NativeProcessReceipt
     private var cachedBinding: NativeExecutionBinding?
     private var cachedDiagnostics: String?
+    private var _diagnosticsRevision: UInt64 = 1
     private var joined = false
     private var lastHeartbeatMaintenanceUptime: TimeInterval?
     private var lastDiagnosticsMaintenanceUptime: TimeInterval?
@@ -668,7 +669,10 @@ package final class NativeTUNWorker: NativeWorker, @unchecked Sendable {
                 if shouldRefreshDiag {
                     if let diag = try? await link.call("diagnostics", worker: instanceID).diagnostics {
                         lock.withLock {
-                            cachedDiagnostics = diag
+                            if cachedDiagnostics != diag {
+                                cachedDiagnostics = diag
+                                _diagnosticsRevision &+= 1
+                            }
                             lastDiagnosticsMaintenanceUptime = nowUptime
                         }
                     }
@@ -680,14 +684,23 @@ package final class NativeTUNWorker: NativeWorker, @unchecked Sendable {
             }
         } catch {
             lock.withLock {
-                failure = error as? NativeRuntimeFailure ?? .init("tunOutcomeUnknown", String(describing: error))
+                let nextFailure = error as? NativeRuntimeFailure ?? .init("tunOutcomeUnknown", String(describing: error))
+                if failure != nextFailure {
+                    failure = nextFailure
+                    _diagnosticsRevision &+= 1
+                }
             }
         }
     }
 
     package func refreshDiagnostics() async {
         if let diag = try? await link.call("diagnostics", worker: instanceID).diagnostics {
-            lock.withLock { cachedDiagnostics = diag }
+            lock.withLock {
+                if cachedDiagnostics != diag {
+                    cachedDiagnostics = diag
+                    _diagnosticsRevision &+= 1
+                }
+            }
         }
     }
 
@@ -699,6 +712,8 @@ package final class NativeTUNWorker: NativeWorker, @unchecked Sendable {
             cachedDiagnostics ?? failure?.description ?? "root 核心診斷尚未確認"
         }
     }
+
+    package var diagnosticsRevision: UInt64 { lock.withLock { _diagnosticsRevision } }
 
     package func receipt() -> NativeProcessReceipt { lock.withLock { cached } }
 

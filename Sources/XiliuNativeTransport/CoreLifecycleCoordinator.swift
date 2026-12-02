@@ -335,6 +335,7 @@ package final class CoreWorkerSession: NativeWorker, @unchecked Sendable {
     private var outputFD: Int32
     private var outputTask: Task<Void, Never>?
     private var outputBuffer = Data()
+    private var _diagnosticsRevision: UInt64 = 1
     private var streamFinished = false
     private var ownWaitConfirmed = false
     private var reaped = false
@@ -513,6 +514,7 @@ package final class CoreWorkerSession: NativeWorker, @unchecked Sendable {
             if outputBuffer.count > 128 * 1024 {
                 outputBuffer.removeFirst(outputBuffer.count - 128 * 1024)
             }
+            _diagnosticsRevision &+= 1
         }
     }
 
@@ -523,6 +525,7 @@ package final class CoreWorkerSession: NativeWorker, @unchecked Sendable {
     private func recordFirstErrorLocked(_ message: String) {
         if firstErrorMessage == nil && !message.isEmpty {
             firstErrorMessage = message
+            _diagnosticsRevision &+= 1
         }
     }
 
@@ -567,6 +570,10 @@ package final class CoreWorkerSession: NativeWorker, @unchecked Sendable {
             }
             return log
         }
+    }
+
+    package var diagnosticsRevision: UInt64 {
+        lock.withLock { _diagnosticsRevision }
     }
 
     package func sendWire(

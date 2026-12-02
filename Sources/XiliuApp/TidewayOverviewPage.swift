@@ -25,13 +25,16 @@ struct TidewayOverviewPage: View {
                 }
                 controlCardsRow
                 guardianWatchdogCard
-                trafficChartCard
+                TidewayOverviewTrafficChartCard(telemetry: tideway.telemetry)
                 if let warning = tideway.statsRecoveryWarning, !warning.isEmpty {
                     statsWarningBanner(warning)
                 }
-                statsControlsBar
-                summaryMetricsGrid
-                multiDimensionSummarySection
+                TidewayOverviewStatsSection(
+                    workspace: workspace,
+                    tideway: tideway,
+                    telemetry: tideway.telemetry,
+                    showResetStatsAlert: $showResetStatsAlert
+                )
             }
             .padding(24)
         }
@@ -507,55 +510,6 @@ struct TidewayOverviewPage: View {
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
-    private var trafficChartCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("即時流量速率")
-                        .font(.headline)
-                    Text("最近 60 秒上下行速度變化")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                HStack(spacing: 18) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(Color.teal)
-                            .frame(width: 8, height: 8)
-                        Text("上行")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(TidewayFormatters.speed(tideway.currentUpSpeed))
-                            .font(.system(.callout, design: .monospaced).weight(.semibold))
-                            .foregroundStyle(Color.teal)
-                    }
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(Color.blue)
-                            .frame(width: 8, height: 8)
-                        Text("下行")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(TidewayFormatters.speed(tideway.currentDownSpeed))
-                            .font(.system(.callout, design: .monospaced).weight(.semibold))
-                            .foregroundStyle(Color.blue)
-                    }
-                }
-            }
-
-            TidewayTrafficSparklineCanvas(samples: tideway.trafficHistory)
-                .frame(height: 170)
-        }
-        .padding(18)
-        .background(Color(nsColor: .controlBackgroundColor))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-    }
-
     private func statsWarningBanner(_ warning: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
@@ -578,6 +532,76 @@ struct TidewayOverviewPage: View {
         )
         .clipShape(RoundedRectangle(cornerRadius: 10))
     }
+}
+
+@MainActor
+private struct TidewayOverviewTrafficChartCard: View {
+    @ObservedObject var telemetry: TidewayTelemetryStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("即時流量速率")
+                        .font(.headline)
+                    Text("最近 60 秒上下行速度變化")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                HStack(spacing: 18) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(Color.teal)
+                            .frame(width: 8, height: 8)
+                        Text("上行")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(TidewayFormatters.speed(telemetry.currentUpSpeed))
+                            .font(.system(.callout, design: .monospaced).weight(.semibold))
+                            .foregroundStyle(Color.teal)
+                    }
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(Color.blue)
+                            .frame(width: 8, height: 8)
+                        Text("下行")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(TidewayFormatters.speed(telemetry.currentDownSpeed))
+                            .font(.system(.callout, design: .monospaced).weight(.semibold))
+                            .foregroundStyle(Color.blue)
+                    }
+                }
+            }
+
+            TidewayTrafficSparklineCanvas(samples: telemetry.trafficHistory)
+                .frame(height: 170)
+        }
+        .padding(18)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+@MainActor
+private struct TidewayOverviewStatsSection: View {
+    @ObservedObject var workspace: NativeAppWorkspace
+    @ObservedObject var tideway: TidewayConfigCoordinator
+    @ObservedObject var telemetry: TidewayTelemetryStore
+    @Binding var showResetStatsAlert: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            statsControlsBar
+            summaryMetricsGrid
+            multiDimensionSummarySection
+        }
+    }
 
     private var statsControlsBar: some View {
         HStack(spacing: 12) {
@@ -585,7 +609,7 @@ struct TidewayOverviewPage: View {
                 Text("累積流量統計")
                     .font(.headline)
                 if tideway.selectedStatsWindow != .session {
-                    Text("本次執行：↑ \(TidewayFormatters.byteCount(tideway.sessionTotalUpBytes))  ↓ \(TidewayFormatters.byteCount(tideway.sessionTotalDownBytes))")
+                    Text("本次執行：↑ \(TidewayFormatters.byteCount(telemetry.sessionTotalUpBytes))  ↓ \(TidewayFormatters.byteCount(telemetry.sessionTotalDownBytes))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -645,7 +669,7 @@ struct TidewayOverviewPage: View {
             } label: {
                 metricCard(
                     title: "累計上傳（\(windowLabel)）",
-                    value: TidewayFormatters.byteCount(tideway.totalUpBytes),
+                    value: TidewayFormatters.byteCount(telemetry.totalUpBytes),
                     symbol: "arrow.up.circle.fill",
                     tint: .teal
                 )
@@ -658,7 +682,7 @@ struct TidewayOverviewPage: View {
             } label: {
                 metricCard(
                     title: "累計下載（\(windowLabel)）",
-                    value: TidewayFormatters.byteCount(tideway.totalDownBytes),
+                    value: TidewayFormatters.byteCount(telemetry.totalDownBytes),
                     symbol: "arrow.down.circle.fill",
                     tint: .blue
                 )
@@ -674,7 +698,7 @@ struct TidewayOverviewPage: View {
             } label: {
                 metricCard(
                     title: "活躍連線數",
-                    value: "\(tideway.activeConnectionCount)",
+                    value: "\(telemetry.activeConnectionCount)",
                     symbol: "link.circle.fill",
                     tint: .indigo
                 )
@@ -692,7 +716,7 @@ struct TidewayOverviewPage: View {
     }
 
     private var multiDimensionSummarySection: some View {
-        let snapshot = tideway.statsSnapshot
+        let snapshot = telemetry.statsSnapshot
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -776,17 +800,16 @@ struct TidewayOverviewPage: View {
                                         .foregroundStyle(.primary)
                                 }
 
-                                GeometryReader { geo in
-                                    let ratio = min(1.0, max(0.02, Double(entry.totalBytes) / Double(windowTotal)))
-                                    ZStack(alignment: .leading) {
-                                        Capsule()
-                                            .fill(Color.primary.opacity(0.07))
-                                        Capsule()
-                                            .fill(dimensionColor(dimension).opacity(0.75))
-                                            .frame(width: max(4, geo.size.width * ratio))
-                                    }
+                                let ratio = min(1.0, max(0.02, Double(entry.totalBytes) / Double(windowTotal)))
+                                ZStack(alignment: .leading) {
+                                    Capsule()
+                                        .fill(Color.primary.opacity(0.07))
+                                    Capsule()
+                                        .fill(dimensionColor(dimension).opacity(0.75))
+                                        .scaleEffect(x: ratio, y: 1.0, anchor: .leading)
                                 }
                                 .frame(height: 4)
+                                .clipShape(Capsule())
                             }
                             .padding(.vertical, 4)
                             .padding(.horizontal, 6)
@@ -824,8 +847,8 @@ struct TidewayOverviewPage: View {
         }
 
         let obs = workspace.runtime.observation
-        let hasActiveMatch = obs.activeConnections.contains { conn in
-            filter.matches(sample: tideway.cachedTrafficSample(from: conn))
+        let hasActiveMatch = obs.connections.values.contains { conn in
+            conn.closedAt == 0 && filter.matches(sample: tideway.cachedTrafficSample(from: conn))
         }
         let hasClosedMatch = obs.connections.values.contains { conn in
             conn.closedAt > 0 && filter.matches(sample: tideway.cachedTrafficSample(from: conn))

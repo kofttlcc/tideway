@@ -22,6 +22,12 @@ package struct NativeAPIConnectionOptions: Codable, Sendable, Equatable {
     package var confirmUncertainMapping = false
     package init() {}
 }
+package enum NativeAPIStreamProfile: String, Codable, Sendable, Equatable {
+    case full
+    case statusOnly
+    case paused
+}
+
 package struct NativeAPIRequest: Codable, Sendable {
     package let sessionID: UUID
     package var id = UUID(), command: String
@@ -29,12 +35,14 @@ package struct NativeAPIRequest: Codable, Sendable {
     package var method: String?, message: Data?, originalID: UUID?
     package var userConfirmedSensitive = false
     package var listenerID: String?, discoveryDigest: String?, connectionOptions: NativeAPIConnectionOptions?
+    package var lastDiagnosticsRevision: UInt64? = nil
+    package var streamProfile: NativeAPIStreamProfile? = nil
     package init(_ command: String, sessionID: UUID) { self.command = command; self.sessionID = sessionID }
 }
 package struct NativeAPIEvent: Codable, Sendable, Identifiable {
     package let id: UUID, method: String, length: Int, digest: String, at: Date, sequence: UInt64
     package var code: String?
-    package var operationID:UUID?
+    package var operationID: UUID?
 }
 package struct NativeAPIReply: Codable, Sendable {
     package var sessionID: UUID, id: UUID
@@ -42,7 +50,8 @@ package struct NativeAPIReply: Codable, Sendable {
     package var binding: NativeAPIBinding?, choices: [NativeAPIChoice] = [], channel: UUID?
     package var events: [NativeAPIEvent] = [], data: Data?, nextOffset: Int?, complete = false
     package var code: String?, message: String?, stdout: String?
-    package var specialized:NativeSpecializedReceipt?
+    package var diagnosticsRevision: UInt64? = nil
+    package var specialized: NativeSpecializedReceipt?
     package var listeners: [NativeAPIListenerChoice] = [], discoveryDigest: String?, selectedListener: NativeAPIListenerChoice?
     package var activeStreams = 0, retainedBytes = 0, byteBudget = NativeAPIHub.byteBudget
     package var successful: Bool { code == nil }

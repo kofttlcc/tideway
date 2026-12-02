@@ -60,9 +60,20 @@ enum XiliuAboutInfo {
     private var statusItem: NSStatusItem?
     private let statusMenu = NSMenu(title: "汐流狀態列")
     private lazy var statusPanelMenu = NativeScriptPanelMenu(adapter: workspace.scripts.panelAdapter)
+    private struct StatusItemTitleState: Equatable {
+        let isRunning: Bool
+        let showSpeed: Bool
+        let upSpeed: UInt64
+        let downSpeed: UInt64
+        let phasePrefix: String
+    }
+
     private var cancellables: Set<AnyCancellable> = []
     private var reopenDistributedObserver: NSObjectProtocol?
     private var powerOffObserver: NSObjectProtocol?
+    private var lastRenderedStatusText: String?
+    private var lastRenderedStatusUsedSpeedFont: Bool?
+    private var isInMenuBarStandby: Bool = false
 
     init(dataRoot: URL, launchedByAgent: Bool = false) {
         self.workspace = NativeAppWorkspace(dataRoot: dataRoot)
@@ -82,13 +93,18 @@ enum XiliuAboutInfo {
         window.title = "汐流"
         window.minSize = NSSize(width: min(980, contentSize.width), height: min(660, contentSize.height))
         window.isReleasedWhenClosed = false
-        let hosting = NSHostingView(rootView: NativeProductRoot(workspace: workspace))
-        hosting.sizingOptions = []
         window.delegate = self
-        window.contentView = hosting
         window.setFrameOrigin(NSPoint(x: screen.midX - window.frame.width / 2, y: screen.midY - window.frame.height / 2))
         workspace.window = window
-        if !launchedByAgent {
+        if launchedByAgent {
+            isInMenuBarStandby = true
+            let keepStatus = workspace.tideway.showSpeedInMenuBar
+            Task { @MainActor [weak self] in
+                guard let self, self.isInMenuBarStandby else { return }
+                await self.workspace.runtime.observation.setStandbyMode(true, keepStatusStream: keepStatus)
+            }
+        } else {
+            attachMainWindowContentIfNeeded()
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
         }
@@ -202,47 +218,7 @@ enum XiliuAboutInfo {
         updateStatusItemTitle()
     }
 
-    private func bindStatusItemUpdates() {
-        let tideway = workspace.tideway
-        tideway.objectWillChange
-            .sink { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.updateStatusItemTitle()
-                }
-            }
-            .store(in: &cancellables)
-        tideway.$currentUpSpeed
-            .sink { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.updateStatusItemTitle()
-                }
-            }
-            .store(in: &cancellables)
-        tideway.$currentDownSpeed
-            .sink { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.updateStatusItemTitle()
-                }
-            }
-            .store(in: &cancellables)
-        tideway.$showSpeedInMenuBar
-            .sink { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.updateStatusItemTitle()
-                }
-            }
-            .store(in: &cancellables)
-        tideway.watchdog.$phase
-            .sink { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.updateStatusItemTitle()
-                }
-            }
-            .store(in: &cancellables)
-    }
-
-    private func updateStatusItemTitle() {
-        guard let button = statusItem?.button else { return }
+    private func currentStatusItemState() -> StatusItemTitleState {
         let tideway = workspace.tideway
         let phase = tideway.watchdog.phase
         let phasePrefix: String
@@ -253,16 +229,75 @@ enum XiliuAboutInfo {
         } else {
             phasePrefix = ""
         }
+        let running = tideway.isEngineRunning
+        let showSpeed = running && tideway.showSpeedInMenuBar
+        return StatusItemTitleState(
+            isRunning: running,
+            showSpeed: showSpeed,
+            upSpeed: showSpeed ? tideway.telemetry.currentUpSpeed : 0,
+            downSpeed: showSpeed ? tideway.telemetry.currentDownSpeed : 0,
+            phasePrefix: phasePrefix
+        )
+    }
 
-        if tideway.isEngineRunning && tideway.showSpeedInMenuBar {
-            let speedText = TidewayFormatters.compactMenuBarSpeed(up: tideway.currentUpSpeed, down: tideway.currentDownSpeed)
+    private func bindStatusItemUpdates() {
+        let tideway = workspace.tideway
+        let telemetry = tideway.telemetry
+        let runtime = workspace.runtime
+
+        Publishers.MergeMany([
+            telemetry.$currentUpSpeed.map { _ in () }.eraseToAnyPublisher(),
+            telemetry.$currentDownSpeed.map { _ in () }.eraseToAnyPublisher(),
+            tideway.$showSpeedInMenuBar.map { _ in () }.eraseToAnyPublisher(),
+            tideway.watchdog.$phase.map { _ in () }.eraseToAnyPublisher(),
+            runtime.$receipt.map { _ in () }.eraseToAnyPublisher()
+        ])
+        .map { [weak self] _ in
+            self?.currentStatusItemState()
+        }
+        .removeDuplicates()
+        .sink { [weak self] state in
+            guard let self, let state else { return }
+            self.applyStatusItemTitle(state)
+        }
+        .store(in: &cancellables)
+
+        tideway.$showSpeedInMenuBar
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] showSpeed in
+                guard let self, self.isInMenuBarStandby else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, self.isInMenuBarStandby else { return }
+                    await self.workspace.runtime.observation.setStandbyMode(true, keepStatusStream: showSpeed)
+                }
+            }
+            .store(in: &cancellables)
+    }
+
+    private func updateStatusItemTitle() {
+        applyStatusItemTitle(currentStatusItemState())
+    }
+
+    private func applyStatusItemTitle(_ state: StatusItemTitleState) {
+        guard let button = statusItem?.button else { return }
+        if state.showSpeed {
+            let speedText = TidewayFormatters.compactMenuBarSpeed(up: state.upSpeed, down: state.downSpeed)
+            let rendered = " " + state.phasePrefix + speedText
+            guard lastRenderedStatusText != rendered || lastRenderedStatusUsedSpeedFont != true else { return }
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
             ]
-            button.attributedTitle = NSAttributedString(string: " " + phasePrefix + speedText, attributes: attrs)
+            button.attributedTitle = NSAttributedString(string: rendered, attributes: attrs)
+            lastRenderedStatusText = rendered
+            lastRenderedStatusUsedSpeedFont = true
         } else {
+            let rendered = state.phasePrefix + "汐流"
+            guard lastRenderedStatusText != rendered || lastRenderedStatusUsedSpeedFont != false else { return }
             button.font = NSFont.menuBarFont(ofSize: 0)
-            button.title = phasePrefix + "汐流"
+            button.title = rendered
+            lastRenderedStatusText = rendered
+            lastRenderedStatusUsedSpeedFont = false
         }
     }
 
@@ -476,7 +511,39 @@ enum XiliuAboutInfo {
         statusMenu.addItem(quitItem)
     }
 
+    private func attachMainWindowContentIfNeeded() {
+        guard window != nil, window.contentView == nil else { return }
+        let hosting = NSHostingView(rootView: NativeProductRoot(workspace: workspace))
+        hosting.sizingOptions = []
+        window.contentView = hosting
+    }
+
+    private func enterMenuBarStandby() {
+        isInMenuBarStandby = true
+        workspace.tideway.flushTrafficStats()
+        window.orderOut(nil)
+        window.contentView = nil
+        let keepStatus = workspace.tideway.showSpeedInMenuBar
+        Task { @MainActor [weak self] in
+            guard let self, self.isInMenuBarStandby else { return }
+            await self.workspace.runtime.observation.setStandbyMode(true, keepStatusStream: keepStatus)
+        }
+    }
+
+    private func exitMenuBarStandby() {
+        let wasStandby = isInMenuBarStandby
+        isInMenuBarStandby = false
+        attachMainWindowContentIfNeeded()
+        if wasStandby {
+            Task { @MainActor [weak self] in
+                guard let self, !self.isInMenuBarStandby else { return }
+                await self.workspace.runtime.observation.setStandbyMode(false, keepStatusStream: true)
+            }
+        }
+    }
+
     @objc func openMainWindow() {
+        exitMenuBarStandby()
         workspace.resumeWindow()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -655,8 +722,7 @@ enum XiliuAboutInfo {
         workspace.record("window close requested")
         workspace.logbook.lifecycle(.windowClose)
         if workspace.tideway.watchdog.keepsWorkspaceAliveWhenWindowCloses {
-            workspace.tideway.flushTrafficStats()
-            sender.orderOut(nil)
+            enterMenuBarStandby()
             return false
         }
         Task {
@@ -742,6 +808,7 @@ enum XiliuAboutInfo {
         Task { @MainActor in
             self.workspace.record("host reopen application event; visible before: " + String(flag))
             self.workspace.logbook.lifecycle(.windowReopen)
+            self.exitMenuBarStandby()
             self.workspace.resumeWindow()
             self.window.makeKeyAndOrderFront(nil)
         }

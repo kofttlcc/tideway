@@ -26,7 +26,7 @@ package final class NativeCoreProcess: @unchecked Sendable {
     private var pid: Int32 = 0, status: Int32 = 0, reaped = true
     private var input: Int32 = -1, output: Int32 = -1
     private var sent: UInt64 = 0, inputHasher = SHA256(), inputDigest = ""
-    private var text = Data(), ready = false, streamFinished = false, observation: ProcessExecutionObservation?
+    private var text = Data(), _diagnosticsRevision: UInt64 = 1, ready = false, streamFinished = false, observation: ProcessExecutionObservation?
     private var pump: Task<Void, Never>?
     private var apiConnectionProofs:[NativeAPIConnectionProof]=[]
     private var coreClaim:NativeCoreArbiter.Claim?
@@ -128,6 +128,7 @@ package final class NativeCoreProcess: @unchecked Sendable {
     }
     package var running: Bool { lock.withLock { update(); return !reaped } }
     package var diagnostics: String { lock.withLock { String(decoding: text, as: UTF8.self) } }
+    package var diagnosticsRevision: UInt64 { lock.withLock { _diagnosticsRevision } }
     private func stream(_ bytes: Data) {
         defer { lock.withLock { streamFinished = true } }
         var offset = 0, inputOpen = true, ended = false
@@ -146,6 +147,7 @@ package final class NativeCoreProcess: @unchecked Sendable {
                         lock.withLock {
                             text.append(chunk)
                             if text.count > 8192 { text = Data(text.suffix(8192)) }
+                            _diagnosticsRevision &+= 1
                             if String(decoding: text, as: UTF8.self).contains("sing-box started") { ready = true }
                         }
                     }
@@ -153,7 +155,7 @@ package final class NativeCoreProcess: @unchecked Sendable {
                 _ = poll(nil, 0, 5)
             }
         } catch {
-            lock.withLock { text.append(Data(("\n" + String(describing: error)).utf8)); if text.count > 8192 { text = Data(text.suffix(8192)) } }
+            lock.withLock { text.append(Data(("\n" + String(describing: error)).utf8)); if text.count > 8192 { text = Data(text.suffix(8192)) }; _diagnosticsRevision &+= 1 }
             stopAndReap()
         }
         closeInput()

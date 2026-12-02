@@ -102,8 +102,15 @@ package actor ClashAPIObserver {
                     await tunWorker.refreshDiagnostics()
                 }
                 result.stdout = context.worker?.diagnostics ?? ""
+                result.diagnosticsRevision = context.worker?.diagnosticsRevision
             } else if request.command == "poll" {
-                result.stdout = context.worker?.diagnostics ?? ""
+                let currentRev = context.worker?.diagnosticsRevision ?? 0
+                result.diagnosticsRevision = currentRev
+                if request.lastDiagnosticsRevision == nil || currentRev == 0 || request.lastDiagnosticsRevision != currentRev {
+                    result.stdout = context.worker?.diagnostics ?? ""
+                } else {
+                    result.stdout = nil
+                }
             }
             guard let bytes = context.effectiveBytes, let worker = context.worker else {
                 throw NativeRuntimeFailure("staleBinding", "有效快照已釋放")
@@ -190,6 +197,11 @@ package actor ClashAPIObserver {
                 await hub.acknowledge(id)
             case "mutate":
                 result = try await handleMutate(request, hub: hub, binding: binding, context: context, initial: result)
+            case "setStreamProfile":
+                let targetProfile = request.streamProfile ?? .full
+                await hub.setStreamProfile(targetProfile)
+                result.activeStreams = await hub.activeStreamCount()
+                result.complete = true
             default:
                 throw NativeRuntimeFailure("methodUnsupported", "觀察請求不支援")
             }

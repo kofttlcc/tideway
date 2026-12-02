@@ -377,17 +377,18 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
     @Published var bannerMessage: String? = nil
     @Published private(set) var projection: TidewayDocumentProjection = .init()
     @Published private(set) var convertedRuleSetRecords: [String: TidewayConvertedRuleSetRecord] = [:]
-    @Published private(set) var trafficHistory: [TidewayTrafficSample] = []
-    @Published private(set) var currentUpSpeed: UInt64 = 0
-    @Published private(set) var currentDownSpeed: UInt64 = 0
-    @Published private(set) var totalUpBytes: UInt64 = 0
-    @Published private(set) var totalDownBytes: UInt64 = 0
-    @Published private(set) var sessionTotalUpBytes: UInt64 = 0
-    @Published private(set) var sessionTotalDownBytes: UInt64 = 0
-    @Published private(set) var statsSnapshot: TidewayTrafficStatsSnapshot = .empty(window: .cumulative)
+    let telemetry = TidewayTelemetryStore()
+    var trafficHistory: [TidewayTrafficSample] { telemetry.trafficHistory }
+    var currentUpSpeed: UInt64 { telemetry.currentUpSpeed }
+    var currentDownSpeed: UInt64 { telemetry.currentDownSpeed }
+    var totalUpBytes: UInt64 { telemetry.totalUpBytes }
+    var totalDownBytes: UInt64 { telemetry.totalDownBytes }
+    var sessionTotalUpBytes: UInt64 { telemetry.sessionTotalUpBytes }
+    var sessionTotalDownBytes: UInt64 { telemetry.sessionTotalDownBytes }
+    var statsSnapshot: TidewayTrafficStatsSnapshot { telemetry.statsSnapshot }
     @Published private(set) var statsRecoveryWarning: String? = nil
-    @Published private(set) var activeConnectionCount: Int = 0
-    @Published private(set) var memoryBytes: UInt64 = 0
+    var activeConnectionCount: Int { telemetry.activeConnectionCount }
+    var memoryBytes: UInt64 { telemetry.memoryBytes }
     @Published private(set) var isSyncing: Bool = false
     @Published private(set) var isImportingRemoteAsset: Bool = false
     @Published private(set) var isRefreshingSubscriptions: Bool = false
@@ -438,6 +439,9 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
     private var lastIngestedConnectionsRevision: UInt64 = 0
     private var ingestedClosedWatermarks: [String: (up: UInt64, down: UInt64)] = [:]
     private var statsNeedsRefresh: Bool = true
+    private var pendingTrafficSyncScheduled: Bool = false
+    private var lastNotifiedEngineRunning: Bool? = nil
+    private var lastNotifiedCheckingOrApplying: Bool? = nil
     private var processIdentityCache: [ProcessIdentityCacheKey: NativeProcessIdentity] = [:]
     private final class SubscriptionRefreshSchedulerBox: @unchecked Sendable {
         private let lock = NSLock()
@@ -747,13 +751,27 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
             self?.ingestConnectionsSynchronously(connections)
         }
 
-        workspace.runtime.observation.objectWillChange
-            .sink { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.syncObservationTraffic()
-                }
-            }
-            .store(in: &rootCancellables)
+        let obs = workspace.runtime.observation
+        Publishers.Merge4(
+            obs.$trafficAt.map { _ in () }.eraseToAnyPublisher(),
+            obs.$connectionsRevision.map { _ in () }.eraseToAnyPublisher(),
+            obs.$channel.map { _ in () }.eraseToAnyPublisher(),
+            obs.$groups.map { _ in () }.eraseToAnyPublisher()
+        )
+        .sink { [weak self] _ in
+            self?.scheduleObservationTrafficSync()
+        }
+        .store(in: &rootCancellables)
+    }
+
+    private func scheduleObservationTrafficSync() {
+        guard !pendingTrafficSyncScheduled else { return }
+        pendingTrafficSyncScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.pendingTrafficSyncScheduled = false
+            self.syncObservationTraffic()
+        }
     }
 
     private func bindEditorObserver() {
@@ -868,12 +886,14 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
             if !pinnedFallbackGroups.isEmpty {
                 pinnedFallbackGroups.removeAll()
             }
-            currentUpSpeed = 0
-            currentDownSpeed = 0
-            activeConnectionCount = 0
-            memoryBytes = 0
+            telemetry.resetLiveRates(resetConnections: true)
         }
-        objectWillChange.send()
+        let checkingOrApplying = isCheckingOrApplying
+        if lastNotifiedEngineRunning != running || lastNotifiedCheckingOrApplying != checkingOrApplying {
+            lastNotifiedEngineRunning = running
+            lastNotifiedCheckingOrApplying = checkingOrApplying
+            objectWillChange.send()
+        }
     }
 
     func syncStatsSessionIfNeeded() {
@@ -938,8 +958,6 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
 
     private func syncObservationTraffic() {
         let obs = workspace.runtime.observation
-        activeConnectionCount = obs.activeConnections.count
-
         syncStatsSessionIfNeeded()
         if obs.connectionsRevision != lastIngestedConnectionsRevision {
             ingestConnectionsSynchronously(Array(obs.connections.values))
@@ -950,32 +968,28 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
 
         let running = isEngineRunning
         guard running, obs.live else {
-            currentUpSpeed = 0
-            currentDownSpeed = 0
-            memoryBytes = 0
+            telemetry.resetLiveRates(resetConnections: !running)
             return
         }
         syncLiveFallbackPinStates()
 
+        let observedActiveCount = obs.activeConnectionCount
         if obs.trafficCurrent, let traffic = obs.traffic, traffic.number(5) != 0 {
             let upRate = traffic.number(6)
             let downRate = traffic.number(7)
-            currentUpSpeed = upRate
-            currentDownSpeed = downRate
-            memoryBytes = traffic.number(1)
-            let connCount = Int(traffic.number(3))
-            if connCount > 0 || activeConnectionCount == 0 {
-                activeConnectionCount = connCount
-            }
-
-            let sampleDate = obs.trafficAt ?? Date()
-            if lastTrafficTimestamp != sampleDate {
-                lastTrafficTimestamp = sampleDate
-                trafficHistory.append(TidewayTrafficSample(timestamp: sampleDate, upBytesPerSec: upRate, downBytesPerSec: downRate))
-                if trafficHistory.count > 60 {
-                    trafficHistory.removeFirst(trafficHistory.count - 60)
-                }
-            }
+            let mem = traffic.number(1)
+            let reportedCount = Int(traffic.number(3))
+            let resolvedCount = (reportedCount > 0 || observedActiveCount == 0) ? reportedCount : observedActiveCount
+            telemetry.updateLiveRates(
+                upSpeed: upRate,
+                downSpeed: downRate,
+                memoryBytes: mem,
+                activeConnectionCount: resolvedCount,
+                sampleDate: obs.trafficAt ?? Date(),
+                lastTimestamp: &lastTrafficTimestamp
+            )
+        } else {
+            telemetry.updateActiveConnectionCount(observedActiveCount)
         }
     }
 
@@ -1051,21 +1065,16 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
     private func refreshTrafficStatsSnapshot() {
         statsNeedsRefresh = false
         guard let store = trafficStatsStore else {
-            statsSnapshot = .empty(window: selectedStatsWindow)
-            totalUpBytes = 0
-            totalDownBytes = 0
-            sessionTotalUpBytes = 0
-            sessionTotalDownBytes = 0
+            telemetry.clearStats(window: selectedStatsWindow)
             return
         }
         let windowSnapshot = store.snapshot(window: selectedStatsWindow)
-        statsSnapshot = windowSnapshot
-        totalUpBytes = windowSnapshot.totalUploadBytes
-        totalDownBytes = windowSnapshot.totalDownloadBytes
-
         let sessionSnap = store.snapshot(window: .session)
-        sessionTotalUpBytes = sessionSnap.totalUploadBytes
-        sessionTotalDownBytes = sessionSnap.totalDownloadBytes
+        telemetry.updateStats(
+            windowSnapshot: windowSnapshot,
+            sessionUp: sessionSnap.totalUploadBytes,
+            sessionDown: sessionSnap.totalDownloadBytes
+        )
 
         if statsRecoveryWarning == nil, let warning = store.lastRecoveryWarning {
             statsRecoveryWarning = warning
@@ -1514,8 +1523,7 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
             }
             liveAppliedSourceDigest = nil
             pinnedFallbackGroups.removeAll()
-            currentUpSpeed = 0
-            currentDownSpeed = 0
+            telemetry.resetLiveRates(resetConnections: true)
             isSyncing = false
 
             if isEngineRunning || workspace.runtime.requiresCoreRecovery || workspace.runtime.unknownOperation != nil {
@@ -1546,8 +1554,7 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
             }
             liveAppliedSourceDigest = nil
             pinnedFallbackGroups.removeAll()
-            currentUpSpeed = 0
-            currentDownSpeed = 0
+            telemetry.resetLiveRates(resetConnections: true)
             isSyncing = false
 
             if isEngineRunning || workspace.runtime.requiresCoreRecovery || workspace.runtime.unknownOperation != nil {
@@ -1601,8 +1608,7 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
         } else {
             liveAppliedSourceDigest = nil
             pinnedFallbackGroups.removeAll()
-            currentUpSpeed = 0
-            currentDownSpeed = 0
+            telemetry.resetLiveRates(resetConnections: true)
         }
     }
 

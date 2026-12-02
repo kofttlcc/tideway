@@ -46,6 +46,7 @@ import XiliuCore
     @Published private(set) var channel: UUID?
     @Published private(set) var groups: [NativeAPIGroup] = []
     @Published private(set) var connections: [String: NativeAPIConnection] = [:]
+    @Published private(set) var activeConnectionCount: Int = 0
     @Published private(set) var connectionResetEpoch: UInt64 = 0
     @Published private(set) var connectionsRevision: UInt64 = 0
     @Published private(set) var modes: [String] = []
@@ -102,6 +103,8 @@ import XiliuCore
     @Published private(set) var unknownAction: String?
     private(set) var pendingMutation: NativeAPIRequest?
     private var epoch = UUID(), displayedBytes = 0
+    private var lastDiagnosticsRevision: UInt64?
+    private(set) var currentStreamProfile: NativeAPIStreamProfile = .full
     var canMutate: Bool { live && !busy && pendingMutation == nil }
     private(set) var events: [NativeAPIEvent] = []
     var observer: ((NativeAPIEvent, Data) -> Void)?
@@ -145,10 +148,10 @@ import XiliuCore
     func close() async {
         specialized.didClose(false)
         specialized.invalidate()
-        epoch = UUID(); pollTask?.cancel(); pollTask = nil
+        epoch = UUID(); pollTask?.cancel(); pollTask = nil; lastDiagnosticsRevision = nil
         let current = client, previousChannel = channel; channel = nil; binding = nil; client = nil
         choices=[];listeners=[];selectedChoice="";selectedListener="";activeListener=nil;connectionOptions = .init();connecting=false
-        groups = []; connections = [:]; connectionResetEpoch &+= 1; connectionsRevision &+= 1; modes = []; mode = nil; traffic = nil; trafficAt = nil; sampleCount = 0
+        groups = []; connections = [:]; activeConnectionCount = 0; connectionResetEpoch &+= 1; connectionsRevision &+= 1; modes = []; mode = nil; traffic = nil; trafficAt = nil; sampleCount = 0
         logBaseSequence &+= UInt64(max(1, logs.count))
         service = nil; version = nil; apiVersion = nil; startedAt = nil; logLevel = nil; warnings = []; logs = []; updates = [:]; errors = [:]; displayedBytes = 0
         if let current, !current.isInvalidated { var value = NativeAPIRequest("close", sessionID: current.sessionID); value.channel = previousChannel; if let reply=try? await current.observe(value){specialized.didClose(reply.successful && reply.complete)} }
@@ -213,14 +216,14 @@ import XiliuCore
     var selectedAPI:NativeAPIChoice?{choices.first{$0.id==selectedChoice}}
     private func invalidateValues() {
         specialized.invalidate()
-        groups = []; connections = [:]; connectionResetEpoch &+= 1; connectionsRevision &+= 1; modes = []; mode = nil; traffic = nil; trafficAt = nil; sampleCount = 0
+        groups = []; connections = [:]; activeConnectionCount = 0; connectionResetEpoch &+= 1; connectionsRevision &+= 1; modes = []; mode = nil; traffic = nil; trafficAt = nil; sampleCount = 0
         service = nil; version = nil; apiVersion = nil; startedAt = nil; logLevel = nil; warnings = []; activeStreams = 0
         logBaseSequence &+= UInt64(max(1, logs.count))
         logs = []; displayedBytes = 0; updates = [:]
     }
     func open() async {
         guard let client, let binding, !selectedChoice.isEmpty else { return }
-        epoch = UUID(); pollTask?.cancel(); pollTask = nil
+        epoch = UUID(); pollTask?.cancel(); pollTask = nil; lastDiagnosticsRevision = nil
         let token = epoch, previousChannel = channel,sourceChoice=selectedChoice,listenerChoice=selectedListener,options=connectionOptions
         channel = nil; invalidateValues(); activeListener=nil;errors["channel"]=nil;status = "正在連接選定的原生 API";connecting=true
         defer{if token==epoch{connecting=false}}
@@ -242,6 +245,9 @@ import XiliuCore
             updates = [:]; errors = [:]; logs = []; displayedBytes = 0
             self.channel = channel; status = "已連接原生 API · 等待各項資料"
             activeListener=result.selectedListener
+            if currentStreamProfile != .full {
+                await applyStreamProfileToOpenChannel(currentStreamProfile)
+            }
             pollTask = Task { [weak self] in
                 var consecutiveBurstPolls = 0
                 while !Task.isCancelled {
@@ -252,7 +258,13 @@ import XiliuCore
                         await Task.yield()
                     } else {
                         consecutiveBurstPolls = 0
-                        try? await Task.sleep(for: .milliseconds(hasMore ? 20 : 200))
+                        let idleSleepMs: Int
+                        switch self?.currentStreamProfile ?? .full {
+                        case .full: idleSleepMs = 200
+                        case .statusOnly: idleSleepMs = 1_000
+                        case .paused: idleSleepMs = 2_000
+                        }
+                        try? await Task.sleep(for: .milliseconds(hasMore ? 20 : idleSleepMs))
                     }
                 }
             }
@@ -260,6 +272,26 @@ import XiliuCore
             guard token == epoch else { return }
             channel = nil; invalidateValues(); status = "API 連線未確認"; errors["channel"] = "apiDisconnected"
         }
+    }
+    private func applyStreamProfileToOpenChannel(_ target: NativeAPIStreamProfile) async {
+        guard live, let client else { return }
+        let expected = epoch
+        do {
+            var req = try request("setStreamProfile")
+            req.streamProfile = target
+            let reply = try await client.observe(req)
+            guard expected == epoch, reply.successful else { return }
+            if activeStreams != reply.activeStreams {
+                activeStreams = reply.activeStreams
+            }
+        } catch {
+            // Channel disconnect is handled by the existing poll recovery path.
+        }
+    }
+    func setStandbyMode(_ standby: Bool, keepStatusStream: Bool) async {
+        let target: NativeAPIStreamProfile = standby ? (keepStatusStream ? .statusOnly : .paused) : .full
+        currentStreamProfile = target
+        await applyStreamProfileToOpenChannel(target)
     }
     private func request(_ command: String) throws -> NativeAPIRequest {
         guard let client, let binding, let channel, !client.isInvalidated else { throw NativeRuntimeFailure("apiDisconnected", "原生 API 尚未連線") }
@@ -279,10 +311,21 @@ import XiliuCore
         let expected = token ?? epoch, resultChannel = channel
         guard expected == epoch, let client, channel != nil else { return false }
         do {
-            let result = try await client.observe(request("poll"))
+            var pollReq = try request("poll")
+            pollReq.lastDiagnosticsRevision = lastDiagnosticsRevision
+            let result = try await client.observe(pollReq)
             guard expected == epoch else { return false }
             guard result.successful, result.binding == binding else { throw NativeRuntimeFailure(result.code ?? "staleBinding", result.message ?? "觀察已過期") }
-            stdout = result.stdout ?? stdout; stdoutAt = Date(); activeStreams = result.activeStreams
+            if let rev = result.diagnosticsRevision {
+                lastDiagnosticsRevision = rev
+            }
+            if let freshStdout = result.stdout, freshStdout != stdout {
+                stdout = freshStdout
+                stdoutAt = Date()
+            }
+            if activeStreams != result.activeStreams {
+                activeStreams = result.activeStreams
+            }
             for event in result.events {
                 guard expected == epoch else { return false }
                 var bytes = Data(), offset = 0
@@ -301,7 +344,8 @@ import XiliuCore
                 var ack = try request("ack"); ack.eventID = event.id; _ = try await client.observe(ack)
             }
             await specialized.refresh(self)
-            if live { status = "原生 API 已連接 · 各項時間與可用性見下方" }
+            let connectedStatus = "原生 API 已連接 · 各項時間與可用性見下方"
+            if live && status != connectedStatus { status = connectedStatus }
             return live && result.events.count >= NativeAPIHub.pollBatchLimit
         } catch {
             guard expected == epoch else { return false }
@@ -334,6 +378,39 @@ import XiliuCore
         self.listeners = listeners
         self.errors = errors
     }
+    nonisolated static func stripANSISGR(_ input: String) -> String {
+        let utf8 = input.utf8
+        guard utf8.contains(0x1B) else { return input }
+        var out: [UInt8] = []
+        out.reserveCapacity(utf8.count)
+        var i = utf8.startIndex
+        let end = utf8.endIndex
+        while i < end {
+            let b = utf8[i]
+            if b == 0x1B {
+                let next = utf8.index(after: i)
+                if next < end, utf8[next] == 0x5B { // '['
+                    var scan = utf8.index(after: next)
+                    while scan < end {
+                        let c = utf8[scan]
+                        if (c >= 0x30 && c <= 0x39) || c == 0x3B { // '0'..'9' or ';'
+                            scan = utf8.index(after: scan)
+                        } else {
+                            break
+                        }
+                    }
+                    if scan < end, utf8[scan] == 0x6D { // 'm'
+                        i = utf8.index(after: scan)
+                        continue
+                    }
+                }
+            }
+            out.append(b)
+            i = utf8.index(after: i)
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
     private func ingest(_ event: NativeAPIEvent, bytes: Data) throws {
         if NativeSpecializedMethods.all.contains(event.method){try specialized.ingest(event,bytes:bytes);return}
         if let code = event.code {
@@ -346,7 +423,7 @@ import XiliuCore
             errors[event.method] = code
             switch event.method {
             case "SubscribeGroups": groups = []
-            case "SubscribeConnections": connections = [:]; connectionResetEpoch &+= 1; connectionsRevision &+= 1
+            case "SubscribeConnections": connections = [:]; activeConnectionCount = 0; connectionResetEpoch &+= 1; connectionsRevision &+= 1
             case "SubscribeClashMode", "GetClashModeStatus": mode = nil; modes = []
             case "SubscribeStatus": traffic = nil; trafficAt = nil
             case "SubscribeServiceStatus": service = nil
@@ -376,32 +453,63 @@ import XiliuCore
                 displayedBytes = 0
                 logResetAt = event.at
             }
-            let lines = try value.bytes(1).map { let p = try ProtoMessage($0); return "[\(p.number(1))] " + p.string(2).replacingOccurrences(of: "\u{001B}\\[[0-9;]*m", with: "", options: .regularExpression) }
+            let lines = try value.bytes(1).map {
+                let p = try ProtoMessage($0)
+                return "[\(p.number(1))] " + Self.stripANSISGR(p.string(2))
+            }
             let removed = TidewayLogPruner.appendAndPrune(lines: lines, into: &logs, displayedBytes: &displayedBytes)
             if removed > 0 { logBaseSequence &+= UInt64(removed) }
             let rawLogBytes = logs.count == 1 ? logs[0].utf8.count : displayedBytes
-            guard rawLogBytes <= NativeAPIHub.byteBudget else { throw NativeRuntimeFailure("resourceUnavailable", "日誌顯示已達 32 MiB；請清除日誌或重新連線，未截斷內容") }
+            guard rawLogBytes <= NativeAPIHub.byteBudget else { throw NativeRuntimeFailure("resourceUnavailable", "日誌顯示已達 \(NativeAPIHub.byteBudget / (1024 * 1024)) MiB；請清除日誌或重新連線，未截斷內容") }
         case "SubscribeConnections":
             let isReset = value.number(2) != 0
-            if isReset { connections = [:]; connectionResetEpoch &+= 1 }
+            var nextConnections = isReset ? [:] : connections
+            var nextActiveCount = isReset ? 0 : activeConnectionCount
+            if isReset { connectionResetEpoch &+= 1 }
             var touchedIDs: [String] = []
             var touchedSet: Set<String> = []
-            for raw in value.bytes(1) {
+            let rawItems = value.bytes(1)
+            touchedIDs.reserveCapacity(rawItems.count)
+            for raw in rawItems {
                 let p = try ProtoMessage(raw), id = p.string(2)
                 if let body = p.bytes(3).first {
                     let connection = try NativeAPIConnection.read(body, at: event.at)
-                    connections[connection.id] = connection
+                    let prevWasActive = nextConnections[connection.id]?.closedAt == 0
+                    let nowIsActive = connection.closedAt == 0
+                    if !prevWasActive && nowIsActive { nextActiveCount += 1 }
+                    else if prevWasActive && !nowIsActive { nextActiveCount = max(0, nextActiveCount - 1) }
+                    nextConnections[connection.id] = connection
                     if touchedSet.insert(connection.id).inserted { touchedIDs.append(connection.id) }
-                } else if let current = connections[id] {
-                    connections[id] = current.update(up: p.number(4), down: p.number(5), closed: p.number(6), at: event.at)
+                } else if let current = nextConnections[id] {
+                    let updated = current.update(up: p.number(4), down: p.number(5), closed: p.number(6), at: event.at)
+                    if current.closedAt == 0 && updated.closedAt != 0 {
+                        nextActiveCount = max(0, nextActiveCount - 1)
+                    } else if current.closedAt != 0 && updated.closedAt == 0 {
+                        nextActiveCount += 1
+                    }
+                    nextConnections[id] = updated
                     if touchedSet.insert(id).inserted { touchedIDs.append(id) }
                 }
             }
+            // Snapshot deltaBatch before pruning so newly-closed connections still settle into TidewayTrafficStatsStore.
+            let deltaBatch = isReset ? Array(nextConnections.values) : touchedIDs.compactMap { nextConnections[$0] }
+            TidewayConnectionPruner.pruneClosedIfNeeded(
+                connections: &nextConnections,
+                softCap: 4_000,
+                targetCap: 3_000,
+                isClosed: { $0.closedAt > 0 },
+                sortTimestamp: { max($0.closedAt, $0.createdAt) },
+                id: \.id
+            )
+            connections = nextConnections
+            if activeConnectionCount != nextActiveCount {
+                activeConnectionCount = nextActiveCount
+            }
             connectionsRevision &+= 1
-            let deltaBatch = isReset ? Array(connections.values) : touchedIDs.compactMap { connections[$0] }
             onConnectionsUpdated?(deltaBatch)
-            pruneClosedConnectionsIfNeeded()
-            guard connections.count * 1024 <= NativeAPIHub.byteBudget else { throw NativeRuntimeFailure("resourceUnavailable", "連線顯示預算已滿，未截斷列表；請明確重連") }
+            guard connections.count * 1024 <= NativeAPIHub.byteBudget else {
+                throw NativeRuntimeFailure("resourceUnavailable", "連線顯示預算已滿，未截斷列表；請明確重連")
+            }
         case "GetDeprecatedWarnings": warnings = try value.bytes(1).map { let p = try ProtoMessage($0); return p.string(1) + " " + p.string(4) + " " + p.string(3) }
         default: break
         }

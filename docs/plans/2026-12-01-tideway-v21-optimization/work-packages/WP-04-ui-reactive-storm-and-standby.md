@@ -8,7 +8,7 @@
 | **下游依賴 (Downstream)** | `WP-13`（本機驗證與壓測）、`WP-14`（品牌與識別重命名） |
 | **開發分支** | `feat/tideway-v21-upgrade` |
 | **標準 Commit Message** | `perf(ui): eliminate reactive storms, split telemetry store, and add menu-bar standby mode (WP-04)` |
-| **當前狀態** | `PENDING` |
+| **當前狀態** | `DONE_REMOTE` |
 
 ---
 

@@ -85,8 +85,8 @@ flowchart TD
 |---|---|---|---|---|---|---|
 | WP-01 | Phase 1 | [WP-01-tun-dataplane-and-idle-wakeup.md](./work-packages/WP-01-tun-dataplane-and-idle-wakeup.md) | 無 | `DONE_REMOTE` | `53c3bb3` | 12 檔改動；TUN 純 C 複驗/去 25ms kqueue/gVisor 批次讀/EXP_SendMsgX/PF_ROUTE 事件化/mixed 預設自檢全過，待本機 macOS 編譯與實機驗證 |
 | WP-02 | Phase 1 | [WP-02-core-verification-dedup-and-gc.md](./work-packages/WP-02-core-verification-dedup-and-gc.md) | WP-01 | `DONE_REMOTE` | `eb86b27` | 9 檔改動；父程序驗簽單次去重/純 C 快速重驗/WorkerSHA256 串流/Go GC 112MiB+FreeOSMemory 自檢全過，待本機 macOS 編譯與實機驗證 |
-| WP-03 | Phase 1 | [WP-03-swift-verification-and-startup-unblock.md](./work-packages/WP-03-swift-verification-and-startup-unblock.md) | WP-02 | `DONE_REMOTE` | `HEAD` | 11 檔改動；零拷貝 SHA-256/並行驗簽/單次 Trust 透傳/WorkerPinCache/Logbook Checkpoint+自動輪轉/異步統計載入自檢全過，待本機 macOS 編譯與實機驗證 |
-| WP-04 | Phase 1 | [WP-04-ui-reactive-storm-and-standby.md](./work-packages/WP-04-ui-reactive-storm-and-standby.md) | 無 | `PENDING` | — | — |
+| WP-03 | Phase 1 | [WP-03-swift-verification-and-startup-unblock.md](./work-packages/WP-03-swift-verification-and-startup-unblock.md) | WP-02 | `DONE_REMOTE` | `59aada6` | 11 檔改動；零拷貝 SHA-256/並行驗簽/單次 Trust 透傳/WorkerPinCache/Logbook Checkpoint+自動輪轉/異步統計載入自檢全過，待本機 macOS 編譯與實機驗證 |
+| WP-04 | Phase 1 | [WP-04-ui-reactive-storm-and-standby.md](./work-packages/WP-04-ui-reactive-storm-and-standby.md) | 無 | `DONE_REMOTE` | `HEAD` | 13 檔改動；批次 connections+O(1) activeCount/零正則 ANSI/diagnosticsRevision/TidewayTelemetryStore 拆分/去 GeometryReader/選單列待機+8MiB 預算自檢全過，待本機 macOS 編譯與實機驗證 |
 | WP-05 | Phase 1 | [WP-05-watchdog-pfctl-and-daemon-event-loop.md](./work-packages/WP-05-watchdog-pfctl-and-daemon-event-loop.md) | WP-03 | `PENDING` | — | — |
 | WP-06 | Phase 1 | [WP-06-daemon-appkit-removal-and-module-split.md](./work-packages/WP-06-daemon-appkit-removal-and-module-split.md) | WP-03 | `PENDING` | — | — |
 | WP-07 | Phase 2 | [WP-07-find-process-tiered-dual-path.md](./work-packages/WP-07-find-process-tiered-dual-path.md) | WP-01 | `PENDING` | — | — |

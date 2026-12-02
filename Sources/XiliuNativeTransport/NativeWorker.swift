@@ -5,7 +5,8 @@ package protocol NativeWorker: Sendable {
     var instanceID: UUID { get }
     var running: Bool { get }
     var cleanupConfirmed: Bool { get }
-    var diagnostics:String {get}
+    var diagnostics: String { get }
+    var diagnosticsRevision: UInt64 { get }
     func receipt() -> NativeProcessReceipt
     func executionBinding() -> NativeExecutionBinding
     func stop() async -> NativeProcessReceipt
@@ -16,7 +17,10 @@ package protocol NativeWorker: Sendable {
     func apiOwnershipProofs() async throws -> [NativeAPIConnectionProof]
 }
 extension NativeWorker {
-    package func executionBinding()->NativeExecutionBinding {.unknown(receipt(),reason:"backend has not supplied a kernel executionVersion")}
+    package var diagnosticsRevision: UInt64 { 0 }
+    package func executionBinding() -> NativeExecutionBinding {
+        .unknown(receipt(), reason: "backend has not supplied a kernel executionVersion")
+    }
 }
 extension NativeCoreProcess: NativeWorker {package var cleanupConfirmed:Bool{ownedCleanupConfirmed}}
 package enum NativeWorkerStop {
