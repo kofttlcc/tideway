@@ -2471,7 +2471,7 @@ public final class TidewayTrafficStatsStore: @unchecked Sendable {
 private actor TidewayTrafficStatsPersistenceActor {
     private let dbURL: URL
     private let dataRoot: URL
-    private var db: OpaquePointer?
+    private nonisolated(unsafe) var db: OpaquePointer?
 
     init(dataRoot: URL, dbURL: URL) {
         self.dataRoot = dataRoot
