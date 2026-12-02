@@ -58,7 +58,7 @@ public struct NetworkPreferenceJournal: Codable, Sendable {
         case restoring, restoreCommitted, restoreApplyRequested, restored, releasedWithConflicts
     }
     public let version:Int
-    public let operation:Operation
+    public let operation:TidewayDaemonCore.Operation
     public let sessionID:UUID
     public let scope:NetworkPreferenceScope
     public let owner:HelperNetworkOwner?
@@ -67,7 +67,7 @@ public struct NetworkPreferenceJournal: Codable, Sendable {
     public var phase:Phase
     public var preservedGroups:[String]
     public var resolvedGroups:[String]
-    public init(operation:Operation,sessionID:UUID,scope:NetworkPreferenceScope,changes:[PreferenceEntityChange],verification:[PreferenceEntityChange],owner:HelperNetworkOwner?=nil) {
+    public init(operation:TidewayDaemonCore.Operation,sessionID:UUID,scope:NetworkPreferenceScope,changes:[PreferenceEntityChange],verification:[PreferenceEntityChange],owner:HelperNetworkOwner?=nil) {
         version=owner == nil ? 1:2;self.operation=operation;self.sessionID=sessionID;self.scope=scope;self.changes=changes;self.verification=verification
         phase = .prepared;preservedGroups=[];resolvedGroups=[]
         self.owner=owner
@@ -143,7 +143,7 @@ public final class NetworkPreferenceCoordinator {
         self.backend=backend;self.journal=journal
     }
     @discardableResult
-    public func apply(_ intent:NetworkPreferenceIntent,scope:NetworkPreferenceScope,operation:Operation,sessionID:UUID,owner:HelperNetworkOwner?=nil) throws -> NetworkPreferenceJournal {
+    public func apply(_ intent:NetworkPreferenceIntent,scope:NetworkPreferenceScope,operation:TidewayDaemonCore.Operation,sessionID:UUID,owner:HelperNetworkOwner?=nil) throws -> NetworkPreferenceJournal {
         if let previous=try journal.load(),previous.phase != .restored { throw TidewayError.conflict("network recovery required before another takeover") }
         try operation.validate(currentRevision:operation.expectedRevision)
         let desired=try intent.groups()
@@ -155,7 +155,7 @@ public final class NetworkPreferenceCoordinator {
             throw error
         }
     }
-    private func applyLocked(_ desired:[NetworkPreferenceEntity:[[String:PreferenceField]]],scope:NetworkPreferenceScope,operation:Operation,sessionID:UUID,owner:HelperNetworkOwner?) throws -> NetworkPreferenceJournal {
+    private func applyLocked(_ desired:[NetworkPreferenceEntity:[[String:PreferenceField]]],scope:NetworkPreferenceScope,operation:TidewayDaemonCore.Operation,sessionID:UUID,owner:HelperNetworkOwner?) throws -> NetworkPreferenceJournal {
         try backend.begin();defer { backend.end() }
         try backend.validate(scope,activation:true)
         var changes:[PreferenceEntityChange]=[],verification:[PreferenceEntityChange]=[],outputs:[NetworkPreferenceEntity:PreferenceEntity]=[:]

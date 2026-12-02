@@ -614,6 +614,54 @@ package actor NativeTUNService {
         }
     }
 
+    private nonisolated static func makeWorkerExitSource(
+        pid: Int32,
+        workerID: UUID,
+        owner: NativeTUNService
+    ) -> any DispatchSourceProcess {
+        let procSource = DispatchSource.makeProcessSource(
+            identifier: pid,
+            eventMask: .exit,
+            queue: DispatchQueue.global(qos: .utility)
+        )
+        procSource.setEventHandler { [weak owner] in
+            guard let owner else { return }
+            Task { await owner.handleObservedWorkerExitEvent(workerID: workerID) }
+        }
+        return procSource
+    }
+
+    private nonisolated static func makeRouteMonitorSource(
+        fd: Int32,
+        owner: NativeTUNService
+    ) -> any DispatchSourceRead {
+        let rSource = DispatchSource.makeReadSource(
+            fileDescriptor: fd,
+            queue: DispatchQueue.global(qos: .utility)
+        )
+        // Stable BSD/Darwin <net/route.h> rtm_type constants:
+        // RTM_ADD(0x01), RTM_DELETE(0x02), RTM_CHANGE(0x03), RTM_NEWADDR(0x0c), RTM_DELADDR(0x0d), RTM_IFINFO(0x0e).
+        let relevantTypes: Set<UInt8> = [0x01, 0x02, 0x03, 0x0c, 0x0d, 0x0e]
+        rSource.setEventHandler { [weak owner] in
+            var buf = [UInt8](repeating: 0, count: 4096)
+            var relevant = false
+            while true {
+                let n = Darwin.read(fd, &buf, buf.count)
+                if n <= 0 { break }
+                if n >= 4, relevantTypes.contains(buf[3]) {
+                    relevant = true
+                }
+            }
+            if relevant, let owner {
+                Task { await owner.markRouteChangedFromKernel() }
+            }
+        }
+        rSource.setCancelHandler {
+            Darwin.close(fd)
+        }
+        return rSource
+    }
+
     private func armKernelEventMonitors(for worker: any NativeWorker) {
         disarmKernelEventMonitors()
         let pid = worker.receipt().pid
@@ -621,14 +669,7 @@ package actor NativeTUNService {
 
         // 1. kqueue EVFILT_PROC (NOTE_EXIT) — immediate worker exit detection (<10ms).
         if pid > 0 {
-            let procSource = DispatchSource.makeProcessSource(
-                identifier: pid,
-                eventMask: .exit,
-                queue: DispatchQueue.global(qos: .utility)
-            )
-            procSource.setEventHandler { [weak self] in
-                Task { await self?.handleObservedWorkerExitEvent(workerID: workerID) }
-            }
+            let procSource = Self.makeWorkerExitSource(pid: pid, workerID: workerID, owner: self)
             procSource.resume()
             workerExitSource = procSource
         }
@@ -642,30 +683,7 @@ package actor NativeTUNService {
                 _ = Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK)
             }
             routeMonitorFD = fd
-            let rSource = DispatchSource.makeReadSource(
-                fileDescriptor: fd,
-                queue: DispatchQueue.global(qos: .utility)
-            )
-            // Stable BSD/Darwin <net/route.h> rtm_type constants:
-            // RTM_ADD(0x01), RTM_DELETE(0x02), RTM_CHANGE(0x03), RTM_NEWADDR(0x0c), RTM_DELADDR(0x0d), RTM_IFINFO(0x0e).
-            let relevantTypes: Set<UInt8> = [0x01, 0x02, 0x03, 0x0c, 0x0d, 0x0e]
-            rSource.setEventHandler { [weak self] in
-                var buf = [UInt8](repeating: 0, count: 4096)
-                var relevant = false
-                while true {
-                    let n = Darwin.read(fd, &buf, buf.count)
-                    if n <= 0 { break }
-                    if n >= 4, relevantTypes.contains(buf[3]) {
-                        relevant = true
-                    }
-                }
-                if relevant {
-                    Task { await self?.markRouteChangedFromKernel() }
-                }
-            }
-            rSource.setCancelHandler {
-                Darwin.close(fd)
-            }
+            let rSource = Self.makeRouteMonitorSource(fd: fd, owner: self)
             rSource.resume()
             routeMonitorSource = rSource
         }
