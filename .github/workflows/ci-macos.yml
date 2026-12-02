@@ -234,10 +234,12 @@ jobs:
         run: |
           mkdir -p /tmp/tideway-shared-scratch/release
           swift build -c release --package-path . --scratch-path /tmp/tideway-shared-scratch/release -j 2
-          ls -lh /tmp/tideway-shared-scratch/release/release/TidewayApp \
-                 /tmp/tideway-shared-scratch/release/release/NativeRuntimeAgent \
-                 /tmp/tideway-shared-scratch/release/release/NativeTUNHelper \
-                 /tmp/tideway-shared-scratch/release/release/ScriptWorker
+          BIN_DIR=$(swift build -c release --package-path . --scratch-path /tmp/tideway-shared-scratch/release --show-bin-path)
+          echo "RELEASE_BIN_DIR=$BIN_DIR" >> "$GITHUB_ENV"
+          ls -lh "$BIN_DIR/TidewayApp" \
+                 "$BIN_DIR/NativeRuntimeAgent" \
+                 "$BIN_DIR/NativeTUNHelper" \
+                 "$BIN_DIR/ScriptWorker"
 
       - name: Package local self-use macOS .pkg installer and verify structure
         run: |
@@ -245,7 +247,7 @@ jobs:
           rm -rf "$DELIVERY_DIR"
           python3 scripts/package_local_self_use.py \
             --signing-mode ad-hoc \
-            --products /tmp/tideway-shared-scratch/release/release \
+            --products "$RELEASE_BIN_DIR" \
             --destination "$DELIVERY_DIR"
           python3 scripts/validate_signed_app.py \
             --app "$DELIVERY_DIR/Tideway.app" \

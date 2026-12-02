@@ -5,7 +5,7 @@ let releaseSwiftSettings: [SwiftSetting] = [
     .unsafeFlags(["-Osize"], .when(configuration: .release)),
 ]
 let releaseExecutableLinkerSettings: [LinkerSetting] = [
-    .unsafeFlags(["-Wl,-dead_strip"], .when(configuration: .release)),
+    .unsafeFlags(["-Xlinker", "-dead_strip"], .when(configuration: .release)),
 ]
 
 let package = Package(

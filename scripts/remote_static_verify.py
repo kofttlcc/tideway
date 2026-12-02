@@ -116,8 +116,8 @@ def check_package_swift(errors: list[str]) -> None:
     text = pkg_path.read_text(encoding="utf-8")
     if ".macOS(.v13)" not in text:
         errors.append("Package.swift must keep platforms: [.macOS(.v13)]")
-    if "-Osize" not in text or "-Wl,-dead_strip" not in text:
-        errors.append("Package.swift missing Release -Osize or -Wl,-dead_strip settings")
+    if "-Osize" not in text or "-dead_strip" not in text:
+        errors.append("Package.swift missing Release -Osize or -dead_strip settings")
 
     for match in re.finditer(r'\.(?:target|executableTarget|testTarget)\s*\(\s*name:\s*"([^"]+)"([^)]*)\)', text, re.DOTALL):
         name, body = match.group(1), match.group(2)
