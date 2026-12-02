@@ -24,7 +24,7 @@ package enum NativeWire {
     }
 }
 
-package struct NativeRuntimeFailure: Error, Sendable, CustomStringConvertible {
+package struct NativeRuntimeFailure: Error, Sendable, Equatable, CustomStringConvertible {
     package let code: String, message: String
     package init(_ code: String, _ message: String) { self.code = code; self.message = message }
     package var description: String { code + ": " + message }

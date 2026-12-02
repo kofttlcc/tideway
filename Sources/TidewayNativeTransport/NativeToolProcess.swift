@@ -37,7 +37,8 @@ package final class NativeToolProcess: @unchecked Sendable {
         code |= posix_spawn_file_actions_addclose(&actions, cwd)
         guard code == 0 else { closePipes(); throw NativeRuntimeFailure("toolResources", "CLI spawn file actions") }
         let binaryPath: String = pin.binary.path
-        var args = ([binaryPath] + argv).map { strdup($0) } + [nil]
+        let argStrings: [String] = [binaryPath] + argv
+        var args: [UnsafeMutablePointer<CChar>?] = argStrings.map { $0.withCString { strdup($0) } } + [nil]
         var environment = [strdup("PATH=/usr/bin:/bin"), strdup("HOME=" + directory.path), nil]
         defer { for pointer in args + environment { free(pointer) } }
         let result = posix_spawn(&pid, binaryPath, &actions, &attributes, &args, &environment)

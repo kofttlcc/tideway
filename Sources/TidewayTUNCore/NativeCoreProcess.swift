@@ -79,7 +79,8 @@ package final class NativeCoreProcess: @unchecked Sendable {
             guard failure==0 else { throw NativeRuntimeFailure("resourceUnavailable","spawn file actions") }
             preparation.setPhase("beforeSpawn")
             let binaryPath: String = codePin.binary.path
-            var argv=([binaryPath,command,"-c","stdin"]).map{strdup($0)}+[nil]
+            let argStrings: [String] = [binaryPath, command, "-c", "stdin"]
+            var argv: [UnsafeMutablePointer<CChar>?] = argStrings.map { $0.withCString { strdup($0) } } + [nil]
             var environment=[strdup("PATH=/usr/bin:/bin"),strdup("HOME="+directory.path),nil]
             defer { for pointer in argv+environment { free(pointer) } }
             guard argv.dropLast().allSatisfy({$0 != nil}),environment.dropLast().allSatisfy({$0 != nil}) else { throw NativeRuntimeFailure("resourceUnavailable","spawn argv allocation") }

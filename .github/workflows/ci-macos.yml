@@ -71,13 +71,24 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Cache compiled Go core binaries when Go sources are unchanged
+        id: go-core-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            Vendor/tideway-core-1.14.2
+            Vendor/product-core.json
+          key: tideway-gocore-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('NativeCoreWorker/**', 'dependencies/**', 'scripts/build_patched_core.py', 'scripts/prepare_ci_go_modules.py') }}
+
       - name: Set up Go toolchain (>= 1.25.5)
+        if: steps.go-core-cache.outputs.cache-hit != 'true'
         uses: actions/setup-go@v5
         with:
           go-version: '^1.25.5'
           cache: false
 
       - name: Cache Go module downloads
+        if: steps.go-core-cache.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: ~/go/pkg/mod
@@ -86,9 +97,11 @@ jobs:
             tideway-gomod-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Prepare Go modules for online CI (preserving all 7 in-repo dependencies)
+        if: steps.go-core-cache.outputs.cache-hit != 'true'
         run: python3 scripts/prepare_ci_go_modules.py --apply
 
       - name: Run full NativeCoreWorker Go unit tests
+        if: steps.go-core-cache.outputs.cache-hit != 'true'
         env:
           CGO_ENABLED: '1'
           GOMEMLIMIT: '4GiB'
@@ -98,6 +111,7 @@ jobs:
           go test -p 2 -v -tags 'with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme,with_clash_api,with_tailscale,with_naive_outbound,badlinkname,tfogo_checklinkname0' ./...
 
       - name: Build unified NativeCoreWorker and standalone test sing-box
+        if: steps.go-core-cache.outputs.cache-hit != 'true'
         env:
           GOMEMLIMIT: '4GiB'
           TIDEWAY_SCRATCH_ROOT: /tmp/tideway-shared-scratch
