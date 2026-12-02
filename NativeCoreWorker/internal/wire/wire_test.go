@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 	"local.tideway/nativeworker/internal/parent"
 	"local.tideway/nativeworker/internal/platform"
+	"local.tideway/nativeworker/internal/session"
 )
 
 func socketPairUnixConns(t *testing.T) (*net.UnixConn, *net.UnixConn) {
@@ -255,16 +256,17 @@ func TestWireTestOutboundAndCancel(t *testing.T) {
 	defer srv.Close()
 
 	// Verify dynamic batch timeout calculation is not truncated at 30s and caps at 120s.
+	fiveBatchTags := 5 * session.ConnectivityConcurrency
 	if d := testOutboundDeadlineDuration(Request{
 		Method:       "test_outbound",
-		OutboundTags: make([]string, 30),
+		OutboundTags: make([]string, fiveBatchTags),
 		TimeoutMs:    10000,
 	}); d != 60*time.Second {
-		t.Fatalf("expected 60s dynamic deadline for 30 tags @10s, got %v", d)
+		t.Fatalf("expected 60s dynamic deadline for %d tags (5 batches @10s), got %v", fiveBatchTags, d)
 	}
 	if d := testOutboundDeadlineDuration(Request{
 		Method:       "test_outbound",
-		OutboundTags: make([]string, 60),
+		OutboundTags: make([]string, 12*session.ConnectivityConcurrency),
 		TimeoutMs:    30000,
 	}); d != MaxTestOutboundTimeout {
 		t.Fatalf("expected %v cap, got %v", MaxTestOutboundTimeout, d)
