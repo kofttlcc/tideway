@@ -48,7 +48,18 @@ public struct R5EnvironmentSnapshot: Equatable, Sendable {
 
         let proxy = (try? ProcessRunner.run(executable: "/usr/sbin/scutil", arguments: ["--proxy"], timeout: 5.0).stdoutText) ?? ""
         let dns = (try? ProcessRunner.run(executable: "/usr/sbin/scutil", arguments: ["--dns"], timeout: 5.0).stdoutText) ?? ""
-        let routes = (try? ProcessRunner.run(executable: "/usr/sbin/netstat", arguments: ["-rn", "-f", "inet"], timeout: 5.0).stdoutText) ?? ""
+        let rawRoutes = (try? ProcessRunner.run(executable: "/usr/sbin/netstat", arguments: ["-rn", "-f", "inet"], timeout: 5.0).stdoutText) ?? ""
+        // Strip transient per-second ARP/host cache Expire countdown column (column 5) while preserving Destination, Gateway, Flags, Netif.
+        let routes = rawRoutes
+            .components(separatedBy: .newlines)
+            .map { line -> String in
+                let cols = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+                guard cols.count >= 5, cols[0] != "Destination", cols[0] != "Routing", cols[0] != "Internet:" else {
+                    return line
+                }
+                return cols.prefix(4).joined(separator: " ")
+            }
+            .joined(separator: "\n")
         let ifaces = (try? ProcessRunner.run(executable: "/sbin/ifconfig", arguments: ["-l"], timeout: 5.0).stdoutText) ?? ""
 
         return R5EnvironmentSnapshot(

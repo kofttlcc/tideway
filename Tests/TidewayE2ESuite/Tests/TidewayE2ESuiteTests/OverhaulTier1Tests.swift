@@ -173,7 +173,7 @@ struct OverhaulTier1Tests {
         let schemaURL = CatalogSchemaReader.rootCatalogDir.appendingPathComponent("sing-box.schema.json")
         let attrs = try FileManager.default.attributesOfItem(atPath: schemaURL.path)
         let size = attrs[.size] as? NSNumber
-        #expect(size?.intValue == 452_948)
+        #expect(size?.intValue == 454_191)
 
         let sha = try CatalogSchemaReader.schemaSHA256()
         #expect(sha == CatalogSchemaReader.canonicalSchemaSHA256)

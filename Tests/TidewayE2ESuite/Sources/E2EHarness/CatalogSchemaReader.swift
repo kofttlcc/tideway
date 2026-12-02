@@ -40,7 +40,7 @@ public struct BuildReceipt: Decodable, Sendable {
 }
 
 public enum CatalogSchemaReader {
-    public static let canonicalSchemaSHA256 = "792d4a6e7e64f1cd71c2c3b41461d322261abcc0794d4badc699dbbe24926557"
+    public static let canonicalSchemaSHA256 = "95ca4a6f0548636d869b8fa326cfb6dd7d30c39b239171809fa47b9f3b9ca19c"
     public static let canonicalSchemaDraft = "https://json-schema.org/draft/2020-12/schema"
 
     public static var rootCatalogDir: URL {

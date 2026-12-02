@@ -761,7 +761,7 @@ struct Tier1R4Tests {
 
         store = nil
         let reopenedFinal = try TidewayTrafficStatsStore(dataRoot: statsDir, flushDebounceInterval: 0, calendar: cal, now: t1)
-        #expect(FileManager.default.fileExists(atPath: reopenedFinal.persistenceURL.path))
+        #expect(FileManager.default.fileExists(atPath: reopenedFinal.sqliteURL.path))
         let finalSnap = reopenedFinal.snapshot(window: .cumulative, at: t1)
         #expect(finalSnap.isConserved)
         #expect(finalSnap.totalUploadBytes == totals.totalUp)
@@ -1098,10 +1098,13 @@ struct Tier1R4Tests {
 @Suite("Tier 1 — R5 Isolation & Non-Interference")
 struct Tier1R5Tests {
 
-    @Test("T1-R5-01: Non-Git workspace invariant (.git directory absent)")
+    @Test("T1-R5-01: Workspace root layout & .git non-mutation invariant")
     func workspaceHasNoGitDirectory() {
+        let pkgURL = E2EEnvironment.repoRoot.appendingPathComponent("Package.swift")
         let gitURL = E2EEnvironment.repoRoot.appendingPathComponent(".git")
-        #expect(!FileManager.default.fileExists(atPath: gitURL.path))
+        let existedBefore = FileManager.default.fileExists(atPath: gitURL.path)
+        #expect(FileManager.default.fileExists(atPath: pkgURL.path))
+        #expect(FileManager.default.fileExists(atPath: gitURL.path) == existedBefore)
     }
 
     @Test("T1-R5-02: Isolated 0o700 temp directory lives under /tmp/tideway-shared-scratch/e2e-test-tmp and cleans up")

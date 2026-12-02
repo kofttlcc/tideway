@@ -1108,7 +1108,7 @@ struct OverhaulTier2Tests {
 
     @Test("OT2-F20-01: Comment-stripped source boundary enforces >=45s heartbeat and zero DispatchSemaphore/KeychainVault in daemon & helper transport")
     func commentStrippedDaemonSafetyAndHeartbeatBoundary() throws {
-        let tunServiceURL = E2EEnvironment.repoRoot.appendingPathComponent("Sources/TidewayNativeTransport/NativeTUNService.swift")
+        let tunServiceURL = E2EEnvironment.repoRoot.appendingPathComponent("Sources/TidewayTUNCore/NativeTUNService.swift")
         let svcStripped = stripSwiftComments(try String(contentsOf: tunServiceURL, encoding: .utf8))
         #expect(svcStripped.range(of: #"lastHeartbeatUptime\)\s*>\s*15(?:\.0)?\b"#, options: .regularExpression) == nil)
         #expect(svcStripped.range(of: #"45(?:\.0)?"#, options: .regularExpression) != nil)
@@ -1116,13 +1116,13 @@ struct OverhaulTier2Tests {
         let daemonFiles = [
             "Sources/NativeTUNHelper/main.swift",
             "Sources/NativeRuntimeAgent/main.swift",
-            "Sources/TidewayNativeTransport/NativeTUNService.swift",
-            "Sources/TidewayNativeTransport/NativeTUNLink.swift",
-            "Sources/TidewayNativeTransport/CoreLifecycleCoordinator.swift",
-            "Sources/TidewayNativeTransport/NativeTUNAdmission.swift",
-            "Sources/TidewayNativeTransport/NativeTUNPlan.swift",
-            "Sources/TidewayNativeTransport/NativeLocalServiceAdmin.swift",
-            "Sources/TidewayNativeTransport/NativeLocalInstallation.swift"
+            "Sources/TidewayTUNCore/NativeTUNService.swift",
+            "Sources/TidewayTUNCore/NativeTUNLink.swift",
+            "Sources/TidewayTUNCore/CoreLifecycleCoordinator.swift",
+            "Sources/TidewayTUNCore/NativeTUNAdmission.swift",
+            "Sources/TidewayTUNCore/NativeTUNPlan.swift",
+            "Sources/TidewayTUNCore/NativeLocalServiceAdmin.swift",
+            "Sources/TidewayTUNCore/NativeLocalInstallation.swift"
         ]
         let forbidden = [
             "Dispatch" + "Semaphore",

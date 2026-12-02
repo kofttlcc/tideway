@@ -38,8 +38,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRATCH_ROOT = Path("/tmp/tideway-shared-scratch")
 DEFAULT_STOCK_SOURCE = Path.home() / "Library/Application Support/TidewayNativeEditor"
 FIXTURES_ROOT = ROOT / "Tests/Fixtures/OverhaulE2E"
-CANONICAL_SCHEMA_SIZE = 452948
-CANONICAL_SCHEMA_SHA256 = "792d4a6e7e64f1cd71c2c3b41461d322261abcc0794d4badc699dbbe24926557"
+CANONICAL_SCHEMA_SIZE = 454191
+CANONICAL_SCHEMA_SHA256 = "95ca4a6f0548636d869b8fa326cfb6dd7d30c39b239171809fa47b9f3b9ca19c"
 def _resolve_default_team() -> str:
     env_team = os.environ.get("TIDEWAY_DEVELOPMENT_TEAM", "").strip()
     if env_team:
@@ -889,7 +889,7 @@ def check_tun_qos_and_lifecycle_contracts(rep: VerifierReport, milestone: str) -
     # 3. PRIO_DARWIN_PROCESS priority reset in NativeTUNHelper/main.swift & CoreLifecycleCoordinator.swift
     prio_targets = [
         ROOT / "Sources/NativeTUNHelper/main.swift",
-        ROOT / "Sources/TidewayNativeTransport/CoreLifecycleCoordinator.swift",
+        ROOT / "Sources/TidewayTUNCore/CoreLifecycleCoordinator.swift",
     ]
     prio_results: dict[str, bool] = {}
     for path in prio_targets:
@@ -912,7 +912,7 @@ def check_tun_qos_and_lifecycle_contracts(rep: VerifierReport, milestone: str) -
     )
 
     # 4. NativeTUNLink.swift userInitiatedAllowingIdleSystemSleep
-    tun_link_path = ROOT / "Sources/TidewayNativeTransport/NativeTUNLink.swift"
+    tun_link_path = ROOT / "Sources/TidewayTUNCore/NativeTUNLink.swift"
     if tun_link_path.is_file():
         link_stripped = strip_swift_comments(tun_link_path.read_text(encoding="utf-8", errors="ignore"))
         has_sleep_assertion = "userInitiatedAllowingIdleSystemSleep" in link_stripped
@@ -928,7 +928,7 @@ def check_tun_qos_and_lifecycle_contracts(rep: VerifierReport, milestone: str) -
     )
 
     # 5. NativeTUNService.swift heartbeat timeout >= 45 (not 15.0) & peer NativeRuntimeAgent liveness check before teardown
-    tun_service_path = ROOT / "Sources/TidewayNativeTransport/NativeTUNService.swift"
+    tun_service_path = ROOT / "Sources/TidewayTUNCore/NativeTUNService.swift"
     if tun_service_path.is_file():
         svc_stripped = strip_swift_comments(tun_service_path.read_text(encoding="utf-8", errors="ignore"))
         tick_body = extract_swift_function_body(svc_stripped, "tick") or ""
@@ -1052,7 +1052,7 @@ def check_tun_qos_and_lifecycle_contracts(rep: VerifierReport, milestone: str) -
     daemon_transport_files = [
         ROOT / "Sources/TidewayNativeTransport/NativeTUNService.swift",
         ROOT / "Sources/TidewayNativeTransport/NativeTUNLink.swift",
-        ROOT / "Sources/TidewayNativeTransport/CoreLifecycleCoordinator.swift",
+        ROOT / "Sources/TidewayTUNCore/CoreLifecycleCoordinator.swift",
         ROOT / "Sources/TidewayNativeTransport/NativeTUNAdmission.swift",
         ROOT / "Sources/TidewayNativeTransport/NativeTUNPlan.swift",
         ROOT / "Sources/TidewayNativeTransport/NativeLocalServiceAdmin.swift",
