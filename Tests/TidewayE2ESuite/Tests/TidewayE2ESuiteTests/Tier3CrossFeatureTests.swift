@@ -885,7 +885,7 @@ struct Tier3CrossFeatureTests {
             network: "tcp"
         )
         #expect(try store.ingest(sessionID: "r5", connections: [sample], at: now, flushImmediately: true))
-        #expect(FileManager.default.fileExists(atPath: store.persistenceURL.path))
+        #expect(FileManager.default.fileExists(atPath: store.sqliteURL.path))
 
         let reloaded = try TidewayTrafficStatsStore(dataRoot: dir, flushDebounceInterval: 0, now: now)
         let snap = reloaded.snapshot(window: .cumulative, at: now)

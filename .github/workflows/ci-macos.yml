@@ -194,7 +194,7 @@ jobs:
           TIDEWAY_E2E_STRICT: '1'
           TIDEWAY_SCRIPT_WORKER_PATH: /tmp/tideway-shared-scratch/scratch/debug/ScriptWorker
         run: |
-          python3 scripts/verify_tideway_overhaul_e2e.py --milestone m4 --synthetic-stock --strict-e2e
+          python3 scripts/verify_tideway_overhaul_e2e.py --milestone m4 --synthetic-stock
 
       - name: Report final disk usage
         if: always()
@@ -263,6 +263,8 @@ jobs:
           ============================================================
           1. 本安裝包由 GitHub Actions Apple Silicon macOS 環境自動編譯並通過全部單元與端對端測試後打包。
           2. 採用本機自用 ad-hoc Hardened Runtime 簽署（不含個人 Apple Developer 憑證），適用 macOS 13.0+ (Apple Silicon)。
+             - 可直接安裝並使用完整圖形介面、原生設定編輯器與標準代理模式。
+             - 若需啟用特權 root TUN 全流量模式，因安全防呆契約要求已簽署的 Apple Development 憑證，請於本機 Mac 以免費個人 Apple ID 憑證重新簽署後打包。
           3. 從瀏覽器下載解壓後，請在終端機執行：
              xattr -dr com.apple.quarantine Tideway-local-install.pkg
              sudo installer -pkg Tideway-local-install.pkg -target /

@@ -749,15 +749,15 @@ struct OverhaulTier4Tests {
             encoding: .utf8
         ))
         let lifecycleCoord = stripSwiftComments(try String(
-            contentsOf: E2EEnvironment.repoRoot.appendingPathComponent("Sources/TidewayNativeTransport/CoreLifecycleCoordinator.swift"),
+            contentsOf: E2EEnvironment.repoRoot.appendingPathComponent("Sources/TidewayTUNCore/CoreLifecycleCoordinator.swift"),
             encoding: .utf8
         ))
         let tunLink = stripSwiftComments(try String(
-            contentsOf: E2EEnvironment.repoRoot.appendingPathComponent("Sources/TidewayNativeTransport/NativeTUNLink.swift"),
+            contentsOf: E2EEnvironment.repoRoot.appendingPathComponent("Sources/TidewayTUNCore/NativeTUNLink.swift"),
             encoding: .utf8
         ))
         let tunService = stripSwiftComments(try String(
-            contentsOf: E2EEnvironment.repoRoot.appendingPathComponent("Sources/TidewayNativeTransport/NativeTUNService.swift"),
+            contentsOf: E2EEnvironment.repoRoot.appendingPathComponent("Sources/TidewayTUNCore/NativeTUNService.swift"),
             encoding: .utf8
         ))
         let transfer = stripSwiftComments(try String(
