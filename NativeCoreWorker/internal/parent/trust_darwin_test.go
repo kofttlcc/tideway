@@ -5,6 +5,7 @@ package parent
 import (
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -137,5 +138,44 @@ func TestCaptureRejectsClosedSocketpairAndInvalidFD(t *testing.T) {
 	}
 	if _, err := Capture(-1); err == nil {
 		t.Fatalf("expected error for invalid descriptor -1")
+	}
+}
+
+func TestTrustDarwinRevalidateCacheDedupAndTamperInvalidation(t *testing.T) {
+	dir := t.TempDir()
+	watchedPath := filepath.Join(dir, "manifest.json")
+	if err := os.WriteFile(watchedPath, []byte(`{"format":1}`), 0o600); err != nil {
+		t.Fatalf("write watched file: %v", err)
+	}
+
+	snap, ok := captureWatchedFileStat(watchedPath)
+	if !ok {
+		t.Fatalf("captureWatchedFileStat failed for %s", watchedPath)
+	}
+	if !snap.unchanged() {
+		t.Fatalf("expected freshly captured watchedFileStat to report unchanged")
+	}
+
+	// Mutating the watched file must immediately invalidate the fast stat check.
+	if err := os.WriteFile(watchedPath, []byte(`{"format":1,"tampered":true}`), 0o600); err != nil {
+		t.Fatalf("overwrite watched file: %v", err)
+	}
+	if snap.unchanged() {
+		t.Fatalf("expected tampered watchedFileStat to report changed (fail-closed)")
+	}
+
+	// Unverified proof and invalid FD must always fail closed.
+	var unverified Proof
+	if err := unverified.Revalidate(-1); err == nil {
+		t.Fatalf("expected unverified Proof.Revalidate(-1) to fail closed")
+	}
+	synthetic := Proof{
+		verified: true,
+		owner: &proofOwner{
+			watchedFiles: []watchedFileStat{snap},
+		},
+	}
+	if synthetic.fastRevalidateHeld(-1) {
+		t.Fatalf("expected fastRevalidateHeld(-1) with tampered file to return false")
 	}
 }

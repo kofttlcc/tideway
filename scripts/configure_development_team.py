@@ -18,9 +18,9 @@ def main():
     require(destination.is_relative_to(source.parent),'new source must remain in this package workspace')
     before=inventory(source);clone_tree(source,destination,symlinks=False)
     require(inventory(destination)==before,'source copy mismatch')
-    target=destination/'Sources/XiliuNativeTransport/NativeDevelopmentTeam.swift'
-    text=target.read_text();require('XiliuDevelopmentTeam=NONE' in text,'fresh unconfigured source required')
-    target.write_text(text.replace('XiliuDevelopmentTeam=NONE','XiliuDevelopmentTeam='+a.expected_team))
+    target=destination/'Sources/TidewayNativeTransport/NativeDevelopmentTeam.swift'
+    text=target.read_text();require('TidewayDevelopmentTeam=NONE' in text,'fresh unconfigured source required')
+    target.write_text(text.replace('TidewayDevelopmentTeam=NONE','TidewayDevelopmentTeam='+a.expected_team))
     config=destination/'Packaging/AppleDevelopment/Team.xcconfig'
     config.write_text('DEVELOPMENT_TEAM = '+a.expected_team+'\n')
     write_new_json(a.receipt,{'format':1,'signing':policy,'source':str(source),'configuredSource':str(destination),

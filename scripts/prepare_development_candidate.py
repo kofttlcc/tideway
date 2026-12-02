@@ -2,7 +2,7 @@
 """Assemble an ad-hoc PENDING candidate bundle from explicit build products.
 
 Elevates SwiftPM / offline Go build products into a structured candidate bundle
-(Xiliu.app) with Hardened Runtime (--options runtime) and canonical bundle IDs,
+(Tideway.app) with Hardened Runtime (--options runtime) and canonical bundle IDs,
 producing a workflow receipt for subsequent human Xcode signing.
 Zero Keychain access, zero private key operations.
 """
@@ -56,7 +56,7 @@ def main() -> None:
 
     delivery = require_output(_normalize_macos_alias(a.destination, "destination"))
     product_sources: dict[str, Path] = {}
-    for name in ("XiliuApp", "NativeRuntimeAgent", "NativeTUNHelper", "ScriptWorker"):
+    for name in ("TidewayApp", "NativeRuntimeAgent", "NativeTUNHelper", "ScriptWorker"):
         src = script_worker if (name == "ScriptWorker" and script_worker is not None) else (products / name)
         if src.is_symlink() or not src.is_file():
             raise ValueError(f"Expected regular non-symlink build product: {src}")
@@ -82,15 +82,15 @@ def main() -> None:
             release=a.release,
             previous_release=a.previous_release or "current",
         )
-        app = delivery / "Xiliu.app"
-        shutil.move(str(candidate_stage / "XiliuApp.app"), str(app))
+        app = delivery / "Tideway.app"
+        shutil.move(str(candidate_stage / "TidewayApp.app"), str(app))
     finally:
         safe_rmtree(candidate_stage)
         safe_rmtree(staged_products)
 
     info_path = app / "Contents/Info.plist"
     info = plistlib.loads(info_path.read_bytes())
-    info["XiliuTUNInstallationMode"] = "local"
+    info["TidewayTUNInstallationMode"] = "local"
     info_path.write_bytes(plistlib.dumps(info))
     (app / "Contents/Resources/LocalInstallPreparation.json").write_text(
         json.dumps(

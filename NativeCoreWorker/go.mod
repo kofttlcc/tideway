@@ -1,4 +1,4 @@
-module local.xiliu/nativeworker
+module local.tideway/nativeworker
 
 go 1.25.5
 

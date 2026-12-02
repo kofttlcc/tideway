@@ -6,9 +6,10 @@ import (
 	"bytes"
 	"errors"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
-	"local.xiliu/nativeworker/internal/ownedtun/stopfd"
+	"local.tideway/nativeworker/internal/ownedtun/stopfd"
 )
 
 type testBorrower struct {
@@ -85,5 +86,72 @@ func TestPollerAndBlockingReadUntilStopped(t *testing.T) {
 	r := poller.Receipt()
 	if !r.Acquired || !r.CloseAttempted || !r.Closed || r.CloseCalls != 1 {
 		t.Fatalf("unexpected poller receipt after close: %+v", r)
+	}
+}
+
+func TestRawfilePollerBatchWakeupAndStopLatency(t *testing.T) {
+	stop, err := stopfd.New()
+	if err != nil {
+		t.Fatalf("stopfd.New() failed: %v", err)
+	}
+	defer stop.Close()
+
+	fds := []int{-1, -1}
+	if err := unix.Pipe(fds); err != nil {
+		t.Fatalf("unix.Pipe failed: %v", err)
+	}
+	defer unix.Close(fds[0])
+	defer unix.Close(fds[1])
+	if err := unix.SetNonblock(fds[0], true); err != nil {
+		t.Fatalf("SetNonblock failed: %v", err)
+	}
+
+	poller, err := NewPoller(stop, testBorrower{fds[0]}, false)
+	if err != nil {
+		t.Fatalf("NewPoller failed: %v", err)
+	}
+	defer poller.Close()
+
+	// Burst writes must wake BlockingReadUntilStopped without packet loss.
+	payload := []byte("pkt-burst-payload")
+	for i := 0; i < 16; i++ {
+		if _, err := unix.Write(fds[1], payload); err != nil {
+			t.Fatalf("write %d failed: %v", i, err)
+		}
+		var buf [64]byte
+		n, err := BlockingReadUntilStopped(poller, testBorrower{fds[0]}, buf[:], stop.Stopped)
+		if err != nil || n != len(payload) || !bytes.Equal(buf[:n], payload) {
+			t.Fatalf("burst read %d = (%d, %v, %q), want (%d, nil, %q)", i, n, err, string(buf[:max(0, n)]), len(payload), string(payload))
+		}
+	}
+
+	// Verify stopfd wakes blocked kqueue reader promptly (< 200ms) with zero busy-spin.
+	type readResult struct {
+		n   int
+		err error
+	}
+	done := make(chan readResult, 1)
+	go func() {
+		var buf [64]byte
+		n, err := BlockingReadUntilStopped(poller, testBorrower{fds[0]}, buf[:], stop.Stopped)
+		done <- readResult{n: n, err: err}
+	}()
+
+	time.Sleep(15 * time.Millisecond)
+	stopStart := time.Now()
+	if err := stop.Stop(); err != nil {
+		t.Fatalf("stop.Stop() failed: %v", err)
+	}
+	select {
+	case res := <-done:
+		elapsed := time.Since(stopStart)
+		if res.err != nil || res.n != -1 {
+			t.Fatalf("post-stop read = (%d, %v), want (-1, nil)", res.n, res.err)
+		}
+		if elapsed > 200*time.Millisecond {
+			t.Fatalf("poller stop latency too high: %v", elapsed)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("BlockingReadUntilStopped did not wake on stopfd")
 	}
 }

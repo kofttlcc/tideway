@@ -24,13 +24,14 @@ from signing_compositions import layouts as composition_layouts, code_identifier
 
 METADATA={'Contents/Resources/NativeRuntime.json','Contents/Resources/NativeTUN.json',
           'Contents/Resources/NativeSigningPolicy.json','Contents/Resources/NativeParentTrust.json'}
-OUTER={'Contents/MacOS/XiliuApp','Contents/_CodeSignature/CodeResources'}
+OUTER={'Contents/MacOS/TidewayApp','Contents/_CodeSignature/CodeResources'}
 COREWORKER_PATH='Contents/Helpers/NativeCoreWorker'
-COREWORKER_ID='local.xiliu.native.coreworker'
+COREWORKER_ID='local.tideway.native.coreworker'
 
 def components(app):
+    legacy_dup_core = app / 'Contents/Resources/native-sing-box'
+    require(not legacy_dup_core.exists() and not legacy_dup_core.is_symlink(), 'deprecated duplicate binary must not be bundled: Contents/Resources/native-sing-box')
     paths=dict(RELATIVE)
-    if (app/COREWORKER_PATH).exists(): paths['coreworker']=COREWORKER_PATH
     if (app/WORKER_PATH).exists(): paths['worker']=WORKER_PATH
     compositions_path=app/'Contents/Resources/NativeCompositions.json'
     if compositions_path.exists():
@@ -55,16 +56,15 @@ def identifier(name):
 
 def refreshed_runtime(runtime,pins):
     result=copy.deepcopy(runtime)
-    result['coreSHA256']=pins['core']['sha256']
-    if 'coreworker' in pins:result['workerSHA256']=pins['coreworker']['sha256']
+    result['coreSHA256']=pins['coreworker']['sha256']
+    result['workerSHA256']=pins['coreworker']['sha256']
     if 'worker' in pins:result['scriptWorkerSHA256']=pins['worker']['sha256']
     else:require(result.get('scriptWorkerSHA256') is None,'runtime declares a missing ScriptWorker')
     return result
 
 def validate_runtime_bindings(runtime,pins):
-    require(runtime['coreSHA256']==pins['core']['sha256'] and runtime['serviceName']==AGENT_ID,'stale runtime')
-    if 'coreworker' in pins:
-        require(runtime.get('workerSHA256')==pins['coreworker']['sha256'],'stale NativeCoreWorker runtime pin')
+    require(runtime['coreSHA256']==pins['coreworker']['sha256'] and runtime['serviceName']==AGENT_ID,'stale runtime')
+    require(runtime.get('workerSHA256')==pins['coreworker']['sha256'],'stale NativeCoreWorker runtime pin')
     require(runtime.get('scriptWorkerSHA256')==(pins['worker']['sha256'] if 'worker' in pins else None),'stale ScriptWorker runtime pin')
 
 def target(app,name,relative):
@@ -82,7 +82,7 @@ def load_workflow(path,team,phase):
 
 def copy_app(source,destination):
     source=safe_path(source);destination=require_output(destination)
-    require(source.name=='Xiliu.app' and source.is_dir() and destination.name=='Xiliu.app','explicit ordinary Xiliu.app required')
+    require(source.name=='Tideway.app' and source.is_dir() and destination.name=='Tideway.app','explicit ordinary Tideway.app required')
     before=inventory(source)
     destination.parent.mkdir(parents=True,exist_ok=True)
     clone_tree(source,destination,symlinks=False)
@@ -98,7 +98,7 @@ def preparation(app,team,receipt):
     """
     app=safe_path(app);context('development',team)
     info=plistlib.loads(read_regular(app/'Contents/Info.plist'))
-    require(info.get('CFBundleIdentifier')==APP_ID and info.get('XiliuComposition')=='native' and info.get('XiliuTUNInstallationMode')=='local','local native App required')
+    require(info.get('CFBundleIdentifier')==APP_ID and info.get('TidewayComposition')=='native' and info.get('TidewayTUNInstallationMode')=='local','local native App required')
     runtime=json.loads(read_regular(app/'Contents/Resources/NativeRuntime.json'))
     require(runtime.get('serviceName')==AGENT_ID and runtime.get('fixtureMode') in (None,False) and runtime.get('expectedClientFixture') is None,'fixed ordinary development agent required')
     catalog_dir=app/'Contents/Resources/Catalog'
@@ -111,9 +111,8 @@ def preparation(app,team,receipt):
     for name,relative in paths.items():
         pin=inspect(app/relative,identifier(name),context('ad-hoc'),name=='worker',target(app,name,relative))
         pins[name]=pin;bodies[name]=macho_body(app/relative)
-    require(runtime.get('coreSHA256')==pins['core']['sha256'],'stale prepared primary runtime')
-    if 'coreworker' in pins:
-        require(runtime.get('workerSHA256')==pins['coreworker']['sha256'],'stale prepared coreworker runtime')
+    require(runtime.get('coreSHA256')==pins['coreworker']['sha256'],'stale prepared primary runtime')
+    require(runtime.get('workerSHA256')==pins['coreworker']['sha256'],'stale prepared coreworker runtime')
     if 'worker' in pins:
         require(runtime.get('scriptWorkerSHA256')==pins['worker']['sha256'],'stale prepared scriptWorker runtime')
     compositions_path=app/'Contents/Resources/NativeCompositions.json'
@@ -133,7 +132,7 @@ def preparation(app,team,receipt):
 def refresh(source,destination,workflow,team,evidence):
     source=safe_path(source);workflow=safe_path(workflow);evidence=require_output(evidence)
     before=load_workflow(workflow,team,'human-inner-sign-required')
-    require(source.name=='Xiliu.app' and components(source)==before['paths'],'component set changed')
+    require(source.name=='Tideway.app' and components(source)==before['paths'],'component set changed')
     oldfiles=before['preparedFiles'];files,_=inventory(source)
     mutable=set(before['paths'].values())|{'Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/_CodeSignature/CodeResources',
       'Contents/Resources/ScriptWorker.app/Contents/_CodeSignature/CodeResources',
@@ -165,14 +164,15 @@ def refresh(source,destination,workflow,team,evidence):
         require(registry.get('formatVersion')==1 and registry.get('defaultID') in {e['id'] for e in registry.get('entries',[])},'invalid composition registry')
         require(next(e['manifest'] for e in registry['entries'] if e['id']==registry['defaultID'])==runtime,'unrefreshed/mismatched baseline registry')
     runtime=refreshed_runtime(runtime,pins)
-    for name in ['core','agent','helper']:
+    tun['coreSHA256']=pins['coreworker']['sha256'];tun['coreCDHash']=pins['coreworker']['cdhash']
+    for name in ['agent','helper']:
         tun[name+'SHA256']=pins[name]['sha256'];tun[name+'CDHash']=pins[name]['cdhash']
     tun['agentIdentifier']=AGENT_ID
     composition_pins={}
     if registry is not None:
         for entry in registry['entries']:
-            name='core' if entry['corePath']=='Resources/native-sing-box' else 'composition:'+entry['id']
-            require(entry['manifest']['coreOriginalSHA256']==(original_runtime['coreOriginalSHA256'] if name=='core' else before['preparedRegistry']['entries'][registry['entries'].index(entry)]['manifest']['coreOriginalSHA256']),'original source changed')
+            name='coreworker' if entry['corePath']=='Helpers/NativeCoreWorker' else 'composition:'+entry['id']
+            require(entry['manifest']['coreOriginalSHA256']==(original_runtime['coreOriginalSHA256'] if name=='coreworker' else before['preparedRegistry']['entries'][registry['entries'].index(entry)]['manifest']['coreOriginalSHA256']),'original source changed')
             entry['manifest']['coreSHA256']=pins[name]['sha256']
             if entry['id']==registry['defaultID']:entry['manifest']=copy.deepcopy(runtime)
             composition_pins[entry['id']]=pins[name]['sha256']
@@ -227,7 +227,8 @@ def validate(app,workflow,team,validity_directory=None):
     compositions_path=app/'Contents/Resources/NativeCompositions.json'
     registry=json.loads(read_regular(compositions_path)) if compositions_path.exists() else None
     validate_runtime_bindings(runtime,pins)
-    for name in ['core','agent','helper']:require(tun[name+'SHA256']==pins[name]['sha256'] and tun[name+'CDHash']==pins[name]['cdhash'],'stale TUN pins')
+    require(tun['coreSHA256']==pins['coreworker']['sha256'] and tun['coreCDHash']==pins['coreworker']['cdhash'],'stale TUN coreworker pins')
+    for name in ['agent','helper']:require(tun[name+'SHA256']==pins[name]['sha256'] and tun[name+'CDHash']==pins[name]['cdhash'],'stale TUN pins')
     if registry is not None:
         require(next(e['manifest'] for e in registry['entries'] if e['id']==registry['defaultID'])==runtime,'stale baseline composition')
         require({e['id']:e['manifest']['coreSHA256'] for e in registry['entries']}==value.get('compositions'),'stale composition pins')

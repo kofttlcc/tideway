@@ -5,11 +5,12 @@ package platform
 import (
 	"context"
 	"errors"
+	"os"
 
 	"github.com/sagernet/sing-box/adapter"
 	boxroute "github.com/sagernet/sing-box/route"
 	"github.com/sagernet/sing/common/control"
-	"local.xiliu/nativeworker/internal/parent"
+	"local.tideway/nativeworker/internal/parent"
 )
 
 // Only the private host constructor installs this backend. Wire values cannot
@@ -54,20 +55,25 @@ func NewDarwinHostForParent(id Identity, proof parent.Proof) (*DarwinHost, error
 // requester UID; when tunOwner is non-nil, OpenInterface adopts that owned utun FD.
 func NewDarwinHostForSession(id Identity, proof *parent.Proof, tunOwner *OwnedTUNFD) (*DarwinHost, error) {
 	backend := realDarwinBackend()
+	h := newDarwinHost(id, backend)
 	if proof != nil {
 		uid, rootAllowed, err := proof.OwnerPrincipal()
 		if err != nil {
-			backend.owner = func(context.Context, *adapter.FindConnectionOwnerRequest) (*adapter.ConnectionOwner, SelfOwnerProof, error) {
+			h.backend.owner = func(context.Context, *adapter.FindConnectionOwnerRequest) (*adapter.ConnectionOwner, SelfOwnerProof, error) {
 				return nil, SelfOwnerProof{}, err
 			}
 		} else {
 			scope := OwnerPrincipal{uid: uid, verified: true, rootAuthorized: rootAllowed}
-			backend.owner = func(ctx context.Context, r *adapter.FindConnectionOwnerRequest) (*adapter.ConnectionOwner, SelfOwnerProof, error) {
-				return nativeOwnerForPrincipal(ctx, r, scope)
+			h.backend.owner = func(ctx context.Context, r *adapter.FindConnectionOwnerRequest) (*adapter.ConnectionOwner, SelfOwnerProof, error) {
+				return nativeOwnerForPrincipalMode(ctx, r, scope, h.OwnerLookupMode())
 			}
 		}
+	} else {
+		h.backend.owner = func(ctx context.Context, r *adapter.FindConnectionOwnerRequest) (*adapter.ConnectionOwner, SelfOwnerProof, error) {
+			scope := OwnerPrincipal{uid: uint32(os.Geteuid()), verified: os.Getuid() == os.Geteuid() && os.Geteuid() != 0}
+			return nativeOwnerForPrincipalMode(ctx, r, scope, h.OwnerLookupMode())
+		}
 	}
-	h := newDarwinHost(id, backend)
 	h.effects.tunOwner = tunOwner
 	return h, nil
 }

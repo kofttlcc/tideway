@@ -17,8 +17,8 @@ import (
  "github.com/sagernet/sing-tun/gtcpip/header"
  "github.com/sagernet/sing/common/buf"
  "golang.org/x/sys/unix"
- "local.xiliu/nativeworker/internal/ownedtun/rawfile"
- "local.xiliu/nativeworker/internal/ownedtun/stopfd"
+ "local.tideway/nativeworker/internal/ownedtun/rawfile"
+ "local.tideway/nativeworker/internal/ownedtun/stopfd"
 )
 
 var _ tun.DarwinTUN=(*NativeTun)(nil)
@@ -57,6 +57,7 @@ type NativeTun struct {
  sendMsgX bool
  iovecs,iovecsOutput []iovecBuffer
  msgHdrs,msgHdrsOutput []rawfile.MsgHdrX
+ writeIovecs []unix.Iovec
  stop *stopfd.StopFD
  readPoller,writePoller *rawfile.Poller
  mu sync.Mutex
@@ -112,6 +113,7 @@ func New(options tun.Options,owner DescriptorOwner,hooks Hooks)(*NativeTun,error
  t.iovecs=make([]iovecBuffer,t.batchSize);t.iovecsOutput=make([]iovecBuffer,t.batchSize)
  t.msgHdrs=make([]rawfile.MsgHdrX,t.batchSize);t.msgHdrsOutput=make([]rawfile.MsgHdrX,t.batchSize)
  for i:=range t.batchSize{t.iovecs[i]=newIovecBuffer(int(options.MTU));t.iovecsOutput[i]=newIovecBuffer(int(options.MTU))}
+ t.writeIovecs=make([]unix.Iovec,0,16)
  return t,nil
 }
 func configure(fd int,multiPendingPackets bool,batchSize int)error{
@@ -189,30 +191,65 @@ func (t *NativeTun) Write(p []byte)(n int,err error){
  if err==nil && n!=len(p){err=io.ErrShortWrite}
  if err!=nil{err=t.packetFailure(err)};return
 }
-func (t *NativeTun) BatchRead()([]*buf.Buffer,error){
- if err:=t.enter();err!=nil{return nil,err};defer t.operations.Done()
- t.readAccess.Lock();defer t.readAccess.Unlock()
- if t.stopped(){return nil,os.ErrClosed}
- for i:=0;i<t.batchSize;i++{
-  vectors:=t.iovecs[i].nextIovecs()
-  // Preserve full zeroing required by older Darwin recvmsg_x kernels.
-  t.msgHdrs[i]=rawfile.MsgHdrX{};t.msgHdrs[i].Msg.Iov=&vectors[0];t.msgHdrs[i].Msg.Iovlen=2
- }
- n,err:=rawfile.BlockingRecvMMsgUntilStopped(t.readPoller,t.owner,t.msgHdrs,t.stopped)
- if err!=nil{return nil,t.packetFailure(err)}
- if n<0{return nil,os.ErrClosed};if n==0{return nil,nil}
- if n>len(t.msgHdrs){return nil,t.failure(errors.New("ownedTunBatchReadCountUnknown"))}
- // Validate every result before transferring any buffer ownership to caller.
- for i:=0;i<n;i++{
-  length:=int(t.msgHdrs[i].DataLen)
-  if length<PacketOffset || length-PacketOffset>t.iovecs[i].buffer.Cap() || t.msgHdrs[i].Msg.Flags&unix.MSG_TRUNC!=0{return nil,t.failure(errors.New("ownedTunTruncatedPacket"))}
- }
- buffers:=make([]*buf.Buffer,0,n)
- for i:=0;i<n;i++{
-  buffer:=t.iovecs[i].buffer;t.iovecs[i].buffer=nil
-  buffer.Truncate(int(t.msgHdrs[i].DataLen)-PacketOffset);buffers=append(buffers,buffer)
- }
- return buffers,nil
+func (t *NativeTun) wakeReadPoller() {
+	if t.readPoller != nil {
+		_ = t.readPoller.Wake()
+	}
+}
+
+func (t *NativeTun) BatchRead() ([]*buf.Buffer, error) {
+	return t.batchReadUntil(nil)
+}
+
+func (t *NativeTun) batchReadUntil(stopExtra func() bool) ([]*buf.Buffer, error) {
+	if err := t.enter(); err != nil {
+		return nil, err
+	}
+	defer t.operations.Done()
+	t.readAccess.Lock()
+	defer t.readAccess.Unlock()
+	stopped := t.stopped
+	if stopExtra != nil {
+		stopped = func() bool { return t.stopped() || stopExtra() }
+	}
+	if stopped() {
+		return nil, os.ErrClosed
+	}
+	for i := 0; i < t.batchSize; i++ {
+		vectors := t.iovecs[i].nextIovecs()
+		// Preserve full zeroing required by older Darwin recvmsg_x kernels.
+		t.msgHdrs[i] = rawfile.MsgHdrX{}
+		t.msgHdrs[i].Msg.Iov = &vectors[0]
+		t.msgHdrs[i].Msg.Iovlen = 2
+	}
+	n, err := rawfile.BlockingRecvMMsgUntilStopped(t.readPoller, t.owner, t.msgHdrs, stopped)
+	if err != nil {
+		return nil, t.packetFailure(err)
+	}
+	if n < 0 {
+		return nil, os.ErrClosed
+	}
+	if n == 0 {
+		return nil, nil
+	}
+	if n > len(t.msgHdrs) {
+		return nil, t.failure(errors.New("ownedTunBatchReadCountUnknown"))
+	}
+	// Validate every result before transferring any buffer ownership to caller.
+	for i := 0; i < n; i++ {
+		length := int(t.msgHdrs[i].DataLen)
+		if length < PacketOffset || length-PacketOffset > t.iovecs[i].buffer.Cap() || t.msgHdrs[i].Msg.Flags&unix.MSG_TRUNC != 0 {
+			return nil, t.failure(errors.New("ownedTunTruncatedPacket"))
+		}
+	}
+	buffers := make([]*buf.Buffer, 0, n)
+	for i := 0; i < n; i++ {
+		buffer := t.iovecs[i].buffer
+		t.iovecs[i].buffer = nil
+		buffer.Truncate(int(t.msgHdrs[i].DataLen) - PacketOffset)
+		buffers = append(buffers, buffer)
+	}
+	return buffers, nil
 }
 func (t *NativeTun) BatchWrite(buffers []*buf.Buffer)error{
  if err:=t.enter();err!=nil{return err};defer t.operations.Done()

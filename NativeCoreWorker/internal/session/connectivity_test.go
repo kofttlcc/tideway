@@ -28,7 +28,7 @@ import (
 	"github.com/sagernet/sing-box/common/urltest"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing/service"
-	"local.xiliu/nativeworker/internal/platform"
+	"local.tideway/nativeworker/internal/platform"
 )
 
 func connectivityTestConfig(directTags []string, extraOutbounds []map[string]any, certPEM string) []byte {
@@ -451,7 +451,7 @@ func TestConnectivityBatchOrderConcurrencyCapAndStopCancel(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	tags := make([]string, 12)
+	tags := make([]string, 24)
 	for i := range tags {
 		tags[i] = fmt.Sprintf("direct-%02d", i)
 	}
@@ -835,5 +835,49 @@ func TestConnectivityAetherH2MuxPaddingLoopbackRecoveryAndFailureLogs(t *testing
 	}
 	if !foundR2Warn {
 		t.Fatalf("expected WARN log for Round 2 failure, captured=%+v", logCapture.snapshot())
+	}
+}
+
+func TestConnectivityConcurrencyLimiterAndContextCancel(t *testing.T) {
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxInFlight.Load()
+			if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer inFlight.Add(-1)
+		select {
+		case <-time.After(3 * time.Second):
+			w.WriteHeader(http.StatusNoContent)
+		case <-r.Context().Done():
+		}
+	}))
+	defer slowSrv.Close()
+
+	tags := make([]string, 24)
+	for i := range tags {
+		tags[i] = fmt.Sprintf("direct-%02d", i)
+	}
+	eng := startLoopbackEngine(t, connectivityTestConfig(tags, nil, ""))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	_, err := eng.TestOutbounds(ctx, tags, slowSrv.URL, 5000)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatalf("expected context cancellation error from TestOutbounds")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("TestOutbounds did not abort promptly on context cancel: elapsed=%v", elapsed)
+	}
+	if gotMax := maxInFlight.Load(); gotMax > ConnectivityConcurrency {
+		t.Fatalf("concurrency exceeded cap %d: observed max=%d", ConnectivityConcurrency, gotMax)
 	}
 }

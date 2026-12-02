@@ -146,7 +146,7 @@ func (p *ProductionEffects) Handle(ctx context.Context, r Request, in any) (any,
 		}
 		original := notificationKey(n)
 		copy := *n
-		copy.Identifier = "local.xiliu." + p.id.Session + "." + p.id.Instance + "." + effectKey(original)
+		copy.Identifier = "local.tideway." + p.id.Session + "." + p.id.Instance + "." + effectKey(original)
 		p.mu.Lock()
 		if len(p.notifications) >= 64 && p.notifications[original] == "" {
 			p.mu.Unlock()

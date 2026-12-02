@@ -25,7 +25,7 @@ import (
 	"github.com/sagernet/sing-box/common/process"
 	"github.com/sagernet/sing-tun"
 	"golang.org/x/sys/unix"
-	"local.xiliu/nativeworker/internal/parent"
+	"local.tideway/nativeworker/internal/parent"
 )
 
 func testPlatformIdentity() Identity {
@@ -544,11 +544,11 @@ func dialDualStackIPv6ToIPv4(t *testing.T, sockType int, dstIP [4]byte, dstPort 
 }
 
 func TestDarwinHostHelperChildSockets(t *testing.T) {
-	if os.Getenv("XILIU_TEST_CHILD_OWNER") != "1" {
+	if os.Getenv("TIDEWAY_TEST_CHILD_OWNER") != "1" {
 		return
 	}
-	tcpPort, _ := strconv.Atoi(os.Getenv("XILIU_TEST_TCP_PORT"))
-	udpPort, _ := strconv.Atoi(os.Getenv("XILIU_TEST_UDP_PORT"))
+	tcpPort, _ := strconv.Atoi(os.Getenv("TIDEWAY_TEST_TCP_PORT"))
+	udpPort, _ := strconv.Atoi(os.Getenv("TIDEWAY_TEST_UDP_PORT"))
 	ip4 := [4]byte{127, 0, 0, 1}
 
 	tcpFD, tcpLPort := dialDualStackIPv6ToIPv4(t, unix.SOCK_STREAM, ip4, tcpPort, true)
@@ -637,9 +637,9 @@ func TestDarwinHostFindConnectionOwnerExternalDualStackHalfClosedAndListenReject
 	// Spawn an external child process that holds dual-stack AF_INET6 sockets communicating over IPv4.
 	cmd := exec.Command(os.Args[0], "-test.run=^TestDarwinHostHelperChildSockets$")
 	cmd.Env = append(os.Environ(),
-		"XILIU_TEST_CHILD_OWNER=1",
-		fmt.Sprintf("XILIU_TEST_TCP_PORT=%d", tcpDstPort),
-		fmt.Sprintf("XILIU_TEST_UDP_PORT=%d", udpDstPort),
+		"TIDEWAY_TEST_CHILD_OWNER=1",
+		fmt.Sprintf("TIDEWAY_TEST_TCP_PORT=%d", tcpDstPort),
+		fmt.Sprintf("TIDEWAY_TEST_UDP_PORT=%d", udpDstPort),
 	)
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
@@ -1053,7 +1053,7 @@ func TestDarwinHostFindConnectionOwnerIPv6SYN_SENTIPv4MappedHighFDsAndBurst(t *t
 	}
 }
 
-const burstHelperEnv = "XILIU_PLATFORM_BURST_HELPER"
+const burstHelperEnv = "TIDEWAY_PLATFORM_BURST_HELPER"
 
 func TestDarwinHostHelperBurstSockets(t *testing.T) {
 	if os.Getenv(burstHelperEnv) != "1" {
@@ -1377,5 +1377,56 @@ func TestDarwinHostFindConnectionOwnerErrNotFoundWrapping(t *testing.T) {
 	}
 	if errors.Is(err, process.ErrNotFound) {
 		t.Fatalf("expected EINVAL error NOT to wrap process.ErrNotFound, got %v", err)
+	}
+}
+
+func TestFindProcessDualPathAttributionFallback(t *testing.T) {
+	id := testPlatformIdentity()
+	host := NewDarwinHost(id)
+	defer host.Close()
+
+	if host.OwnerLookupMode() != OwnerLookupStrict {
+		t.Fatalf("expected default OwnerLookupMode == OwnerLookupStrict, got %v", host.OwnerLookupMode())
+	}
+	host.SetOwnerLookupMode(OwnerLookupFastObservation)
+	if host.OwnerLookupMode() != OwnerLookupFastObservation {
+		t.Fatalf("expected OwnerLookupFastObservation after switch, got %v", host.OwnerLookupMode())
+	}
+	host.SetOwnerLookupMode(OwnerLookupStrict)
+	if host.OwnerLookupMode() != OwnerLookupStrict {
+		t.Fatalf("expected OwnerLookupStrict after restore, got %v", host.OwnerLookupMode())
+	}
+
+	// Verify bounded exec-path LRU capacity & lookup hit/eviction.
+	lru := newDarwinExecPathLRU(256)
+	for pid := int32(1); pid <= 300; pid++ {
+		lru.put(pid, uint64(1000+pid), 0, uint32(pid), fmt.Sprintf("/usr/bin/app-%d", pid))
+	}
+	sec, _, ver, path, ok := lru.hint(300)
+	if !ok || sec != 1300 || ver != 300 || path != "/usr/bin/app-300" {
+		t.Fatalf("expected newest PID 300 in exec path LRU, got (%d, %d, %q, %v)", sec, ver, path, ok)
+	}
+	if _, _, _, _, oldOK := lru.hint(1); oldOK {
+		t.Fatalf("expected oldest PID 1 to be evicted from 256-entry LRU")
+	}
+
+	if os.Geteuid() == 0 || os.Getuid() != os.Geteuid() {
+		return
+	}
+
+	// Both fast observation and strict paths must return controlled process.ErrNotFound for unmatched tuples.
+	unmatched := &adapter.FindConnectionOwnerRequest{
+		IpProtocol:         syscall.IPPROTO_UDP,
+		SourceAddress:      "198.18.0.1",
+		SourcePort:         1,
+		DestinationAddress: "198.18.0.2",
+		DestinationPort:    53,
+	}
+	for _, mode := range []OwnerLookupMode{OwnerLookupFastObservation, OwnerLookupStrict} {
+		host.SetOwnerLookupMode(mode)
+		_, err := host.Handle(context.Background(), Request{Identity: id, Method: FindConnectionOwner}, unmatched)
+		if !errors.Is(err, process.ErrNotFound) {
+			t.Fatalf("mode %s: expected process.ErrNotFound for unmatched tuple, got %v", mode.String(), err)
+		}
 	}
 }

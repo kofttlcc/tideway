@@ -16,8 +16,8 @@ Signing tiers and the C23 boundary:
    boundary errors.
 
 2. Formal Candidate for Xcode Apple Development Certificate Signing (C23 Boundary):
-   The formal candidate bundle (`Xiliu.app`) is assembled with fixed component paths,
-   explicit bundle identifiers (`local.xiliu.*`), normalized Mach-O bodies (`macho_body`),
+   The formal candidate bundle (`Tideway.app`) is assembled with fixed component paths,
+   explicit bundle identifiers (`local.tideway.*`), normalized Mach-O bodies (`macho_body`),
    and re-signed ad-hoc with `--options runtime` (Hardened Runtime). External Xcode
    project generation (`prepare_xcode_signing.py`) then configures manual signing
    targets (`CODE_SIGN_STYLE = Manual`, `CODE_SIGN_IDENTITY = Apple Development`) with
@@ -27,16 +27,19 @@ Signing tiers and the C23 boundary:
 from pathlib import Path
 import datetime, hashlib, json, os, plistlib, re, ssl, stat, struct, subprocess
 
-APP_ID = 'local.xiliu.app.native.development'
-AGENT_ID = 'local.xiliu.native.runtime.development'
-CORE_ID = 'local.xiliu.native.core'
-HELPER_ID = 'local.xiliu.native.tunhelper'
-WORKER_ID = 'local.xiliu.scriptworker'
-RELATIVE = {'app':'Contents/MacOS/XiliuApp', 'core':'Contents/Resources/native-sing-box',
-            'agent':'Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent',
-            'helper':'Contents/Library/LaunchServices/NativeTUNHelper'}
+APP_ID = 'local.tideway.app.native.development'
+AGENT_ID = 'local.tideway.native.runtime.development'
+COREWORKER_ID = 'local.tideway.native.coreworker'
+HELPER_ID = 'local.tideway.native.tunhelper'
+WORKER_ID = 'local.tideway.scriptworker'
+RELATIVE = {
+    'app': 'Contents/MacOS/TidewayApp',
+    'coreworker': 'Contents/Helpers/NativeCoreWorker',
+    'agent': 'Contents/XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent',
+    'helper': 'Contents/Library/LaunchServices/NativeTUNHelper',
+}
 WORKER_PATH = 'Contents/Resources/ScriptWorker.app/Contents/MacOS/ScriptWorker'
-IDENTIFIERS = {'app':APP_ID, 'core':CORE_ID, 'agent':AGENT_ID, 'helper':HELPER_ID, 'worker':WORKER_ID}
+IDENTIFIERS = {'app': APP_ID, 'coreworker': COREWORKER_ID, 'agent': AGENT_ID, 'helper': HELPER_ID, 'worker': WORKER_ID}
 MODES = ('ad-hoc', 'development')
 
 def require(value, reason):

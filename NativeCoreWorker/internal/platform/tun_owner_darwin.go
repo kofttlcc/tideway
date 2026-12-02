@@ -6,23 +6,29 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"golang.org/x/sys/unix"
-	"local.xiliu/nativeworker/internal/ownedtun"
-	"local.xiliu/nativeworker/internal/parent"
+	"local.tideway/nativeworker/internal/ownedtun"
+	"local.tideway/nativeworker/internal/parent"
 )
+
+const tunIdentityRecheckInterval = 30 * time.Second
 
 // OwnedTUNFD takes exclusive ownership of an OS utun file descriptor received
 // over SCM_RIGHTS or inherited explicitly by the session, validating kernel
-// resource identity before use and poisoning on EBADF or identity change.
+// resource identity at open and periodically via lightweight C verification,
+// while permitting concurrent RX/TX borrows serialized against CloseDescriptor.
 type OwnedTUNFD struct {
-	mu             sync.Mutex
-	fd             int
-	identity       parent.ResourceIdentity
-	closeAttempted bool
-	closed         bool
-	firstErr       error
-	closeErr       error
+	mu               sync.RWMutex
+	fd               int
+	identity         parent.ResourceIdentity
+	lastVerifiedNano atomic.Int64
+	closeAttempted   bool
+	closed           bool
+	firstErr         error
+	closeErr         error
 }
 
 var _ ownedtun.DescriptorOwner = (*OwnedTUNFD)(nil)
@@ -49,24 +55,33 @@ func NewOwnedTUNFD(fd int) (*OwnedTUNFD, error) {
 		_ = unix.Close(fd)
 		return nil, errors.New("ownedTUNNotUtunControlSocket")
 	}
-	return &OwnedTUNFD{fd: fd, identity: id}, nil
+	owned := &OwnedTUNFD{fd: fd, identity: id}
+	owned.lastVerifiedNano.Store(time.Now().UnixNano())
+	return owned, nil
 }
 
-func (o *OwnedTUNFD) validateLocked() error {
+func (o *OwnedTUNFD) stateErrLocked() error {
 	if o.closeAttempted {
 		return errors.Join(errors.New("ownedTUNClosed"), o.firstErr, o.closeErr)
 	}
 	if o.firstErr != nil {
 		return o.firstErr
 	}
-	actual, err := parent.ObserveResource(o.fd)
-	if err != nil || actual != o.identity {
-		if err == nil {
-			err = errors.New("ownedTUNIdentityChanged")
-		}
+	return nil
+}
+
+func (o *OwnedTUNFD) revalidateWriteLocked(now int64) error {
+	if err := o.stateErrLocked(); err != nil {
+		return err
+	}
+	if now-o.lastVerifiedNano.Load() < int64(tunIdentityRecheckInterval) {
+		return nil
+	}
+	if err := parent.VerifyUTUNResourceFast(o.fd, o.identity); err != nil {
 		o.firstErr = err
 		return o.firstErr
 	}
+	o.lastVerifiedNano.Store(now)
 	return nil
 }
 
@@ -74,14 +89,30 @@ func (o *OwnedTUNFD) WithDescriptor(fn func(int) error) error {
 	if o == nil {
 		return errors.New("ownedTUNMissing")
 	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if err := o.validateLocked(); err != nil {
+	now := time.Now().UnixNano()
+	if now-o.lastVerifiedNano.Load() >= int64(tunIdentityRecheckInterval) {
+		o.mu.Lock()
+		err := o.revalidateWriteLocked(now)
+		o.mu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
+
+	o.mu.RLock()
+	if err := o.stateErrLocked(); err != nil {
+		o.mu.RUnlock()
 		return err
 	}
 	err := fn(o.fd)
-	if errors.Is(err, unix.EBADF) && o.firstErr == nil {
-		o.firstErr = err
+	o.mu.RUnlock()
+
+	if errors.Is(err, unix.EBADF) {
+		o.mu.Lock()
+		if o.firstErr == nil {
+			o.firstErr = err
+		}
+		o.mu.Unlock()
 	}
 	return err
 }

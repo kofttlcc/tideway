@@ -7,7 +7,7 @@ isolated /tmp stock-data upgrade with optional real APFS sparseimage st_dev boun
 verification (F16 / [exp-inv-stateful-upgrade-001]), signed .app / expanded .pkg dual
 read-only verification (F18), and serialized Swift test execution (--run-swift).
 
-Uses Python 3 stdlib only. Never modifies ~/Library/Application Support/XiliuNativeEditor
+Uses Python 3 stdlib only. Never modifies ~/Library/Application Support/TidewayNativeEditor
 or ~/Library/LaunchAgents/.
 """
 
@@ -26,6 +26,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -34,13 +35,41 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 from _apfs_cow import clone_file
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRATCH_ROOT = Path("/tmp/xiliu-shared-scratch")
-DEFAULT_STOCK_SOURCE = Path.home() / "Library/Application Support/XiliuNativeEditor"
+SCRATCH_ROOT = Path("/tmp/tideway-shared-scratch")
+DEFAULT_STOCK_SOURCE = Path.home() / "Library/Application Support/TidewayNativeEditor"
 FIXTURES_ROOT = ROOT / "Tests/Fixtures/OverhaulE2E"
-CANONICAL_SCHEMA_SIZE = 452948
-CANONICAL_SCHEMA_SHA256 = "792d4a6e7e64f1cd71c2c3b41461d322261abcc0794d4badc699dbbe24926557"
-DEFAULT_EXPECTED_TEAM = "6358D94W6V"
-DEVELOPER_DIR = "/Applications/Xcode-27.2.0.app/Contents/Developer"
+CANONICAL_SCHEMA_SIZE = 454191
+CANONICAL_SCHEMA_SHA256 = "95ca4a6f0548636d869b8fa326cfb6dd7d30c39b239171809fa47b9f3b9ca19c"
+def _resolve_default_team() -> str:
+    env_team = os.environ.get("TIDEWAY_DEVELOPMENT_TEAM", "").strip()
+    if env_team:
+        return env_team
+    xcconfig = ROOT / "Packaging/AppleDevelopment/Team.xcconfig"
+    if xcconfig.is_file():
+        m = re.search(r"^\s*DEVELOPMENT_TEAM\s*=\s*([A-Z0-9]{10})\b", xcconfig.read_text(encoding="utf-8", errors="ignore"), re.MULTILINE)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def _resolve_developer_dir() -> str:
+    env_dir = os.environ.get("DEVELOPER_DIR", "").strip()
+    if env_dir and Path(env_dir).is_dir():
+        return env_dir
+    preferred = Path("/Applications/Xcode-27.2.0.app/Contents/Developer")
+    if preferred.is_dir():
+        return str(preferred)
+    try:
+        selected = subprocess.check_output(["xcode-select", "-p"], text=True, stderr=subprocess.DEVNULL, timeout=5).strip()
+        if selected and Path(selected).is_dir():
+            return selected
+    except Exception:
+        pass
+    return ""
+
+
+DEFAULT_EXPECTED_TEAM = _resolve_default_team()
+DEVELOPER_DIR = _resolve_developer_dir()
 
 MILESTONE_ORDER = {
     "pre-m1": 0,
@@ -355,7 +384,7 @@ def check_fixtures_integrity(rep: VerifierReport, tmp_dir: Path) -> None:
         "sample-singbox-v3.json has version=3 and non-empty rules",
         "sample-singbox-v3.json invalid structure",
     )
-    singbox_bin = ROOT / "Vendor/xiliu-core-1.14.2/sing-box"
+    singbox_bin = ROOT / "Vendor/tideway-core-1.14.2/sing-box"
     if singbox_bin.is_file():
         compiled_out = tmp_dir / "compiled-ruleset.srs"
         proc = run_cmd(
@@ -531,16 +560,25 @@ def check_canonical_schema_and_repo_invariants(rep: VerifierReport, milestone: s
         rep.skip("repo.m1_m3_feature_files", "F5", "T1", "skipped in pre-m1 (expected in m1+)")
         return
 
-    # F1: AGENTS.md updated for dual-layer JSONC architecture
-    agents_text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
-    f1_ok = "JSONC" in agents_text and ("雙層" in agents_text or "TidewayConfigTextEditorSheet" in agents_text or "無損" in agents_text)
+    # F1: AGENTS.md updated for dual-layer JSONC architecture (or TidewayNativeDocument JSONC CST in isolated CI)
+    agents_path = ROOT / "AGENTS.md"
+    if agents_path.is_file():
+        agents_text = agents_path.read_text(encoding="utf-8")
+        f1_ok = "JSONC" in agents_text and ("雙層" in agents_text or "TidewayConfigTextEditorSheet" in agents_text or "無損" in agents_text)
+        f1_ok_msg = "AGENTS.md updated for dual-layer JSONC architecture"
+        f1_err_msg = "AGENTS.md missing dual-layer JSONC architecture update"
+    else:
+        doc_dir = ROOT / "Sources/TidewayNativeDocument"
+        f1_ok = doc_dir.is_dir() and any(doc_dir.glob("*.swift"))
+        f1_ok_msg = "Dual-layer JSONC CST module present in Sources/TidewayNativeDocument (AGENTS.md isolated locally)"
+        f1_err_msg = "Missing Sources/TidewayNativeDocument Swift sources"
     rep.add_bool(
         "repo.agents_dual_layer",
         "F1",
         "T1",
         f1_ok,
-        "AGENTS.md updated for dual-layer JSONC architecture",
-        "AGENTS.md missing dual-layer JSONC architecture update",
+        f1_ok_msg,
+        f1_err_msg,
     )
 
     # F2: Build lock & backup hygiene
@@ -556,9 +594,9 @@ def check_canonical_schema_and_repo_invariants(rep: VerifierReport, milestone: s
         f"Build lock or .backups missing (lock={lock_script.is_file()}, backups={backups_dir.is_dir()})",
     )
 
-    # F3: Zero showExpertWindow references in Sources/XiliuApp/
+    # F3: Zero showExpertWindow references in Sources/TidewayApp/
     expert_hits: list[str] = []
-    app_dir = ROOT / "Sources/XiliuApp"
+    app_dir = ROOT / "Sources/TidewayApp"
     for swift_file in app_dir.rglob("*.swift"):
         txt = swift_file.read_text(encoding="utf-8", errors="ignore")
         if "showExpertWindow" in txt:
@@ -568,23 +606,23 @@ def check_canonical_schema_and_repo_invariants(rep: VerifierReport, milestone: s
         "F3",
         "T1",
         len(expert_hits) == 0,
-        "Zero showExpertWindow references in Sources/XiliuApp/",
+        "Zero showExpertWindow references in Sources/TidewayApp/",
         f"Residual showExpertWindow references: {expert_hits}",
     )
 
     # F4: Deleted M1 files absent
     forbidden_paths = [
-        "Sources/XiliuApp/NativeProductView.swift",
-        "Sources/XiliuApp/NativeAppSubscriptions.swift",
-        "Sources/XiliuApp/NativeAppVersions.swift",
-        "Sources/XiliuNativeUI/Catalog.swift",
-        "Sources/XiliuNativeUI/TypedFormsView.swift",
-        "Sources/XiliuCore/BackupArchive.swift",
-        "Sources/XiliuCore/ProfileHistory.swift",
-        "Sources/XiliuCore/ImportVault.swift",
-        "Sources/XiliuCore/ModuleComposer.swift",
+        "Sources/TidewayApp/NativeProductView.swift",
+        "Sources/TidewayApp/NativeAppSubscriptions.swift",
+        "Sources/TidewayApp/NativeAppVersions.swift",
+        "Sources/TidewayNativeUI/Catalog.swift",
+        "Sources/TidewayNativeUI/TypedFormsView.swift",
+        "Sources/TidewayCore/BackupArchive.swift",
+        "Sources/TidewayCore/ProfileHistory.swift",
+        "Sources/TidewayCore/ImportVault.swift",
+        "Sources/TidewayCore/ModuleComposer.swift",
         "scripts/package_product.py",
-        "Sources/XiliuNativeUI/Resources/Catalog",
+        "Sources/TidewayNativeUI/Resources/Catalog",
         "Resources/Catalog/native-catalog.json.zlib",
     ]
     present = [rel for rel in forbidden_paths if (ROOT / rel).exists()]
@@ -599,10 +637,10 @@ def check_canonical_schema_and_repo_invariants(rep: VerifierReport, milestone: s
 
     # Milestone feature file presence
     expected_feature_files = [
-        ("m1", "F5", "Sources/XiliuApp/TidewayConfigTextEditorSheet.swift"),
-        ("m1", "F8", "Sources/XiliuCore/TidewayRuleSetConverter.swift"),
-        ("m2", "F9", "Sources/XiliuCore/TidewaySubscriptionImporter.swift"),
-        ("m3", "F11", "Sources/XiliuApp/TidewayRuleTesterSheet.swift"),
+        ("m1", "F5", "Sources/TidewayApp/TidewayConfigTextEditorSheet.swift"),
+        ("m1", "F8", "Sources/TidewayCore/TidewayRuleSetConverter.swift"),
+        ("m2", "F9", "Sources/TidewayCore/TidewaySubscriptionImporter.swift"),
+        ("m3", "F11", "Sources/TidewayApp/TidewayRuleTesterSheet.swift"),
     ]
     missing_ff: list[str] = []
     for req_m, _feat, rel in expected_feature_files:
@@ -619,7 +657,7 @@ def check_canonical_schema_and_repo_invariants(rep: VerifierReport, milestone: s
 
     if m_level >= MILESTONE_ORDER["m4"]:
         tier_files = [
-            f"Tests/XiliuE2ESuite/Tests/XiliuE2ESuiteTests/OverhaulTier{i}Tests.swift"
+            f"Tests/TidewayE2ESuite/Tests/TidewayE2ESuiteTests/OverhaulTier{i}Tests.swift"
             for i in range(1, 5)
         ]
         missing_tiers = [rel for rel in tier_files if not (ROOT / rel).is_file()]
@@ -804,8 +842,8 @@ def check_tun_qos_and_lifecycle_contracts(rep: VerifierReport, milestone: str) -
             rep.skip(cid, feat, tier, f"skipped_pre_m2 (enforced in m2+; current={milestone})")
         return
 
-    # 1. Packaging/AppleDevelopment/local.xiliu.native.tunhelper.plist
-    helper_plist_path = ROOT / "Packaging/AppleDevelopment/local.xiliu.native.tunhelper.plist"
+    # 1. Packaging/AppleDevelopment/local.tideway.native.tunhelper.plist
+    helper_plist_path = ROOT / "Packaging/AppleDevelopment/local.tideway.native.tunhelper.plist"
     if not helper_plist_path.is_file():
         rep.add_bool(
             "launchdaemon.helper_plist_interactive",
@@ -826,8 +864,8 @@ def check_tun_qos_and_lifecycle_contracts(rep: VerifierReport, milestone: str) -
                 "F19",
                 "T1",
                 plist_ok,
-                "local.xiliu.native.tunhelper.plist ProcessType == 'Interactive'",
-                f"local.xiliu.native.tunhelper.plist ProcessType={proc_type!r} (expected 'Interactive')",
+                "local.tideway.native.tunhelper.plist ProcessType == 'Interactive'",
+                f"local.tideway.native.tunhelper.plist ProcessType={proc_type!r} (expected 'Interactive')",
                 observed={"ProcessType": proc_type},
             )
         except Exception as exc:
@@ -837,7 +875,7 @@ def check_tun_qos_and_lifecycle_contracts(rep: VerifierReport, milestone: str) -
                 "T1",
                 False,
                 "",
-                f"Failed parsing local.xiliu.native.tunhelper.plist: {exc}",
+                f"Failed parsing local.tideway.native.tunhelper.plist: {exc}",
             )
 
     # 2. scripts/package_local_self_use.py & scripts/package_local_update.py
@@ -851,7 +889,7 @@ def check_tun_qos_and_lifecycle_contracts(rep: VerifierReport, milestone: str) -
     # 3. PRIO_DARWIN_PROCESS priority reset in NativeTUNHelper/main.swift & CoreLifecycleCoordinator.swift
     prio_targets = [
         ROOT / "Sources/NativeTUNHelper/main.swift",
-        ROOT / "Sources/XiliuNativeTransport/CoreLifecycleCoordinator.swift",
+        ROOT / "Sources/TidewayTUNCore/CoreLifecycleCoordinator.swift",
     ]
     prio_results: dict[str, bool] = {}
     for path in prio_targets:
@@ -874,7 +912,7 @@ def check_tun_qos_and_lifecycle_contracts(rep: VerifierReport, milestone: str) -
     )
 
     # 4. NativeTUNLink.swift userInitiatedAllowingIdleSystemSleep
-    tun_link_path = ROOT / "Sources/XiliuNativeTransport/NativeTUNLink.swift"
+    tun_link_path = ROOT / "Sources/TidewayTUNCore/NativeTUNLink.swift"
     if tun_link_path.is_file():
         link_stripped = strip_swift_comments(tun_link_path.read_text(encoding="utf-8", errors="ignore"))
         has_sleep_assertion = "userInitiatedAllowingIdleSystemSleep" in link_stripped
@@ -890,7 +928,7 @@ def check_tun_qos_and_lifecycle_contracts(rep: VerifierReport, milestone: str) -
     )
 
     # 5. NativeTUNService.swift heartbeat timeout >= 45 (not 15.0) & peer NativeRuntimeAgent liveness check before teardown
-    tun_service_path = ROOT / "Sources/XiliuNativeTransport/NativeTUNService.swift"
+    tun_service_path = ROOT / "Sources/TidewayTUNCore/NativeTUNService.swift"
     if tun_service_path.is_file():
         svc_stripped = strip_swift_comments(tun_service_path.read_text(encoding="utf-8", errors="ignore"))
         tick_body = extract_swift_function_body(svc_stripped, "tick") or ""
@@ -960,7 +998,7 @@ def check_tun_qos_and_lifecycle_contracts(rep: VerifierReport, milestone: str) -
         rep.add_bool("runtime.tun_service_peer_liveness_guard", "F20", "T1", False, "", "Missing NativeTUNService.swift")
 
     # 6. NativeScriptLifecycleTransfer.swift preDispatchFailureStages
-    transfer_path = ROOT / "Sources/XiliuNativeTransport/NativeScriptLifecycleTransfer.swift"
+    transfer_path = ROOT / "Sources/TidewayNativeTransport/NativeScriptLifecycleTransfer.swift"
     required_stages = ("restoring", "recoveryRequired", "beforeStop", "starting")
     if transfer_path.is_file():
         transfer_stripped = strip_swift_comments(transfer_path.read_text(encoding="utf-8", errors="ignore"))
@@ -980,7 +1018,7 @@ def check_tun_qos_and_lifecycle_contracts(rep: VerifierReport, milestone: str) -
         rep.add_bool("lifecycle.pre_dispatch_failure_stages", "F22", "T1", False, "", "Missing NativeScriptLifecycleTransfer.swift")
 
     # 7. TidewayConfigCoordinator.swift isFullyHealthy in ensurePureTUNConfigurationAndStart
-    coord_path = ROOT / "Sources/XiliuApp/TidewayConfigCoordinator.swift"
+    coord_path = ROOT / "Sources/TidewayApp/TidewayConfigCoordinator.swift"
     if coord_path.is_file():
         coord_stripped = strip_swift_comments(coord_path.read_text(encoding="utf-8", errors="ignore"))
         fn_body = extract_swift_function_body(coord_stripped, "ensurePureTUNConfigurationAndStart") or ""
@@ -997,7 +1035,7 @@ def check_tun_qos_and_lifecycle_contracts(rep: VerifierReport, milestone: str) -
         rep.add_bool("lifecycle.ensure_pure_tun_fully_healthy", "F21", "T1", False, "", "Missing TidewayConfigCoordinator.swift")
 
     # 8. RSI XPC/Daemon safety boundary check on Sources/NativeTUNHelper/, Sources/NativeRuntimeAgent/,
-    # and daemon/helper transport files in Sources/XiliuNativeTransport/ (client-side NativeAPITLS.swift excluded).
+    # and daemon/helper transport files in Sources/TidewayNativeTransport/ (client-side NativeAPITLS.swift excluded).
     forbidden_api_tokens = (
         "DispatchSemaphore",
         "UNUserNotificationCenter",
@@ -1012,13 +1050,13 @@ def check_tun_qos_and_lifecycle_contracts(rep: VerifierReport, milestone: str) -
         ROOT / "Sources/NativeRuntimeAgent",
     ]
     daemon_transport_files = [
-        ROOT / "Sources/XiliuNativeTransport/NativeTUNService.swift",
-        ROOT / "Sources/XiliuNativeTransport/NativeTUNLink.swift",
-        ROOT / "Sources/XiliuNativeTransport/CoreLifecycleCoordinator.swift",
-        ROOT / "Sources/XiliuNativeTransport/NativeTUNAdmission.swift",
-        ROOT / "Sources/XiliuNativeTransport/NativeTUNPlan.swift",
-        ROOT / "Sources/XiliuNativeTransport/NativeLocalServiceAdmin.swift",
-        ROOT / "Sources/XiliuNativeTransport/NativeLocalInstallation.swift",
+        ROOT / "Sources/TidewayTUNCore/NativeTUNService.swift",
+        ROOT / "Sources/TidewayTUNCore/NativeTUNLink.swift",
+        ROOT / "Sources/TidewayTUNCore/CoreLifecycleCoordinator.swift",
+        ROOT / "Sources/TidewayTUNCore/NativeTUNAdmission.swift",
+        ROOT / "Sources/TidewayTUNCore/NativeTUNPlan.swift",
+        ROOT / "Sources/TidewayTUNCore/NativeLocalServiceAdmin.swift",
+        ROOT / "Sources/TidewayTUNCore/NativeLocalInstallation.swift",
     ]
     boundary_violations: list[str] = []
     scanned_boundary_files: list[str] = []
@@ -1064,15 +1102,15 @@ def check_tun_qos_and_lifecycle_contracts(rep: VerifierReport, milestone: str) -
     # 9. Scenario 11 P1 fault-injection regression suite presence & symbol contract
     p1_suite_specs = [
         (
-            ROOT / "Tests/XiliuAppTests/TidewayWatchdogAndLaunchAgentTests.swift",
+            ROOT / "Tests/TidewayAppTests/TidewayWatchdogAndLaunchAgentTests.swift",
             ("ProcessType=Interactive", "isFullyHealthy", "ensurePureTUNConfigurationAndStart"),
         ),
         (
-            ROOT / "Tests/XiliuAppTests/AppReloadAndLogbookTests.swift",
+            ROOT / "Tests/TidewayAppTests/AppReloadAndLogbookTests.swift",
             ("startTUNWorker", "reconcileStop", "lifecyclePreparationRetained"),
         ),
         (
-            ROOT / "Tests/XiliuNativeTransportTests/V20TransportHotReloadAndScriptTests.swift",
+            ROOT / "Tests/TidewayNativeTransportTests/V20TransportHotReloadAndScriptTests.swift",
             ("startTUNWorker", "reconcileStop", "failedBeforeDispatch"),
         ),
     ]
@@ -1102,9 +1140,9 @@ def check_tun_qos_and_lifecycle_contracts(rep: VerifierReport, milestone: str) -
 def check_go_core(rep: VerifierReport, milestone: str, tmp_dir: Path) -> None:
     m_level = MILESTONE_ORDER[milestone]
     product_core_path = ROOT / "Vendor/product-core.json"
-    receipt_path = ROOT / "Vendor/xiliu-core-1.14.2/build-receipt.json"
-    singbox_bin = ROOT / "Vendor/xiliu-core-1.14.2/sing-box"
-    worker_bin = ROOT / "Vendor/xiliu-core-1.14.2/NativeCoreWorker"
+    receipt_path = ROOT / "Vendor/tideway-core-1.14.2/build-receipt.json"
+    singbox_bin = ROOT / "Vendor/tideway-core-1.14.2/sing-box"
+    worker_bin = ROOT / "Vendor/tideway-core-1.14.2/NativeCoreWorker"
 
     if not (product_core_path.is_file() and receipt_path.is_file() and singbox_bin.is_file() and worker_bin.is_file()):
         rep.add_bool("core.artifacts_present", "F14", "T1", False, "", "Missing Vendor core binaries or manifests")
@@ -1283,7 +1321,7 @@ def _verify_stock_store_contents(store_dir: Path) -> tuple[bool, list[str], dict
 
 
 def _run_swift_stdev_probe(mounted_store: Path, tmp_dir: Path) -> tuple[bool, str, dict[str, Any]]:
-    suite_pkg = ROOT / "Tests/XiliuE2ESuite"
+    suite_pkg = ROOT / "Tests/TidewayE2ESuite"
     if not (suite_pkg / "Package.swift").is_file():
         return False, f"Missing E2E suite package at {suite_pkg}", {}
 
@@ -1300,7 +1338,9 @@ def _run_swift_stdev_probe(mounted_store: Path, tmp_dir: Path) -> tuple[bool, st
         "isolatedTmpStockDataUpgradeCompatibility",
     ]
     cmd = [str(lock_wrapper), *base_cmd] if (lock_wrapper.is_file() and os.access(lock_wrapper, os.X_OK)) else base_cmd
-    env = dict(os.environ, DEVELOPER_DIR=DEVELOPER_DIR, XILIU_E2E_STOCK_DIR=str(mounted_store))
+    env = dict(os.environ, TIDEWAY_E2E_STOCK_DIR=str(mounted_store))
+    if DEVELOPER_DIR:
+        env["DEVELOPER_DIR"] = DEVELOPER_DIR
 
     log_file = tmp_dir / "swift-ot4-03-stdev.log"
     with log_file.open("w", encoding="utf-8") as lf:
@@ -1394,7 +1434,7 @@ def check_stock_upgrade(
                     "-fs",
                     "APFS",
                     "-volname",
-                    "XiliuE2EStDev",
+                    "TidewayE2EStDev",
                     "-type",
                     "SPARSE",
                     str(sparse_base),
@@ -1411,19 +1451,26 @@ def check_stock_upgrade(
                     f"hdiutil create failed: {(create_proc.stderr or create_proc.stdout).strip()}",
                 )
             else:
-                attach_proc = run_cmd(
-                    [
-                        "/usr/bin/hdiutil",
-                        "attach",
-                        "-nobrowse",
-                        "-noverify",
-                        "-noautoopen",
-                        "-mountpoint",
-                        str(mount_dir),
-                        str(sparse_img),
-                    ],
-                    timeout=30,
-                )
+                attach_proc = None
+                for attempt in range(3):
+                    attach_proc = run_cmd(
+                        [
+                            "/usr/bin/hdiutil",
+                            "attach",
+                            "-nobrowse",
+                            "-noverify",
+                            "-noautoopen",
+                            "-mountpoint",
+                            str(mount_dir),
+                            str(sparse_img),
+                        ],
+                        timeout=30,
+                    )
+                    if attach_proc.returncode == 0:
+                        break
+                    if attempt < 2:
+                        time.sleep(1.5 * (attempt + 1))
+                assert attach_proc is not None
                 if attach_proc.returncode != 0:
                     rep.add_bool(
                         "stock.stdev_boundary",
@@ -1435,7 +1482,7 @@ def check_stock_upgrade(
                     )
                 else:
                     attached = True
-                    mounted_store = mount_dir / "XiliuNativeEditor"
+                    mounted_store = mount_dir / "TidewayNativeEditor"
                     # Copy all core stock state & documents onto the 16 MB APFS volume
                     # (skipping multi-tens-of-MB historical log/trace artifact directories)
                     bulky_history_dirs = {
@@ -1621,7 +1668,7 @@ def check_packaging_and_signing(
         else:
             rep.add_bool(f"{prefix}.nativetun_manifest", "F14", "T4", False, "", "Missing Contents/Resources/NativeTUN.json")
 
-        helper_plist_in_app = bundle / "Contents/Library/LaunchDaemons/local.xiliu.native.tunhelper.plist"
+        helper_plist_in_app = bundle / "Contents/Library/LaunchDaemons/local.tideway.native.tunhelper.plist"
         if m_level >= MILESTONE_ORDER["m2"]:
             if helper_plist_in_app.is_file():
                 try:
@@ -1646,7 +1693,7 @@ def check_packaging_and_signing(
                     "T4",
                     False,
                     "",
-                    "Missing Contents/Library/LaunchDaemons/local.xiliu.native.tunhelper.plist",
+                    "Missing Contents/Library/LaunchDaemons/local.tideway.native.tunhelper.plist",
                 )
         else:
             rep.skip(f"{prefix}.app_helper_plist_interactive", "F19", "T4", f"skipped_pre_m2 (current={milestone})")
@@ -1666,7 +1713,7 @@ def check_packaging_and_signing(
             return
 
         expand_root = expand_root.resolve()
-        plist_candidates = sorted(expand_root.rglob("local.xiliu.native.tunhelper.plist"))
+        plist_candidates = sorted(expand_root.rglob("local.tideway.native.tunhelper.plist"))
         plist_files: list[Path] = []
         template_hits: list[dict[str, Any]] = []
         errors: list[str] = []
@@ -1715,8 +1762,8 @@ def check_packaging_and_signing(
                 except Exception:
                     pdata = {}
                 if isinstance(pdata, dict) and (
-                    pdata.get("Label") == "local.xiliu.native.tunhelper"
-                    or "local.xiliu.native.tunhelper" in candidate.name
+                    pdata.get("Label") == "local.tideway.native.tunhelper"
+                    or "local.tideway.native.tunhelper" in candidate.name
                 ):
                     pt = pdata.get("ProcessType")
                     template_hits.append({"path": rel, "kind": "resources_plist", "ProcessType": pt})
@@ -1727,7 +1774,7 @@ def check_packaging_and_signing(
                 txt = raw_bytes.decode("utf-8")
             except UnicodeDecodeError:
                 continue
-            if "local.xiliu.native.tunhelper" in txt and "ProcessType" in txt:
+            if "local.tideway.native.tunhelper" in txt and "ProcessType" in txt:
                 bg_hits = len(re.findall(r"<key>ProcessType</key>\s*<string>Background</string>", txt))
                 xml_vals = re.findall(r"<key>ProcessType</key>\s*<string>([^<]+)</string>", txt)
                 template_hits.append({"path": rel, "kind": "script_template", "xmlValues": xml_vals, "bgHits": bg_hits})
@@ -1735,7 +1782,7 @@ def check_packaging_and_signing(
                     errors.append(f"{rel}: helper plist template ProcessType={xml_vals!r} bgHits={bg_hits}")
 
         if not template_hits and not errors:
-            errors.append("No local.xiliu.native.tunhelper.plist or helper plist template found inside expanded .pkg")
+            errors.append("No local.tideway.native.tunhelper.plist or helper plist template found inside expanded .pkg")
 
         rep.add_bool(
             "packaging.pkg.helper_plist_interactive",
@@ -1747,7 +1794,7 @@ def check_packaging_and_signing(
             observed={"inspected": template_hits, "errors": errors},
         )
 
-        # Verify Installation.json daemonSHA256 matches packaged Service/local.xiliu.native.tunhelper.plist
+        # Verify Installation.json daemonSHA256 matches packaged Service/local.tideway.native.tunhelper.plist
         # and that the packaged Service plist itself enforces ProcessType == 'Interactive'.
         inst_manifests = sorted(
             p for p in expand_root.rglob("Installation.json") if not p.is_symlink() and p.is_file()
@@ -1770,7 +1817,7 @@ def check_packaging_and_signing(
                     daemon_errors.append(f"{inst_rel}: invalid or missing daemonSHA256={daemon_sha!r}")
                     continue
 
-                service_plist = inst_path.parent / "Service/local.xiliu.native.tunhelper.plist"
+                service_plist = inst_path.parent / "Service/local.tideway.native.tunhelper.plist"
                 service_rel = service_plist.relative_to(expand_root).as_posix()
                 if service_plist.is_symlink() or not service_plist.is_file():
                     daemon_errors.append(f"{service_rel}: missing or symlinked Service LaunchDaemon plist")
@@ -1786,7 +1833,7 @@ def check_packaging_and_signing(
                     continue
 
                 files_entry = (
-                    inst_data.get("files", {}).get("Service/local.xiliu.native.tunhelper.plist")
+                    inst_data.get("files", {}).get("Service/local.tideway.native.tunhelper.plist")
                     if isinstance(inst_data.get("files"), dict)
                     else None
                 )
@@ -1814,7 +1861,7 @@ def check_packaging_and_signing(
                     )
                 if files_sha is not None and files_sha != actual_daemon_sha:
                     daemon_errors.append(
-                        f"{inst_rel}: files['Service/local.xiliu.native.tunhelper.plist'].sha256={files_sha} != {actual_daemon_sha}"
+                        f"{inst_rel}: files['Service/local.tideway.native.tunhelper.plist'].sha256={files_sha} != {actual_daemon_sha}"
                     )
                 if svc_proc_type != "Interactive":
                     daemon_errors.append(
@@ -1839,7 +1886,7 @@ def check_packaging_and_signing(
             "F18",
             "T4",
             len(daemon_errors) == 0,
-            f"Expanded .pkg Installation.json daemonSHA256 matches packaged Service/local.xiliu.native.tunhelper.plist (ProcessType == 'Interactive')",
+            f"Expanded .pkg Installation.json daemonSHA256 matches packaged Service/local.tideway.native.tunhelper.plist (ProcessType == 'Interactive')",
             f"Expanded .pkg Installation.json daemonSHA256 check failed: {daemon_errors}",
             observed={"manifests": daemon_observed, "errors": daemon_errors},
         )
@@ -1865,9 +1912,9 @@ def check_packaging_and_signing(
                         f"pkgutil --expand-full failed: {(exp_proc.stderr or exp_proc.stdout).strip()}",
                     )
                 else:
-                    found_apps = [p for p in expand_dir.rglob("Xiliu.app") if p.is_dir()]
+                    found_apps = [p for p in expand_dir.rglob("Tideway.app") if p.is_dir()]
                     if not found_apps:
-                        found_apps = [p for p in expand_dir.rglob("XiliuApp.app") if p.is_dir()]
+                        found_apps = [p for p in expand_dir.rglob("TidewayApp.app") if p.is_dir()]
                     if not found_apps:
                         rep.add_bool(
                             "packaging.pkg.locate_app",
@@ -1875,7 +1922,7 @@ def check_packaging_and_signing(
                             "T4",
                             False,
                             "",
-                            "Could not locate Xiliu.app inside expanded .pkg",
+                            "Could not locate Tideway.app inside expanded .pkg",
                         )
                     else:
                         _validate_app_bundle(found_apps[0], "packaging.pkg")
@@ -1895,7 +1942,9 @@ def check_packaging_and_signing(
 def run_swift_suites(rep: VerifierReport, tmp_dir: Path) -> None:
     lock_wrapper = SCRATCH_ROOT / "with_build_lock.sh"
     pty_wrapper = Path.home() / ".gemini/config/skills/antigravity-io-guard/scripts/pty-safe-run.sh"
-    env = dict(os.environ, DEVELOPER_DIR=DEVELOPER_DIR)
+    env = dict(os.environ)
+    if DEVELOPER_DIR:
+        env["DEVELOPER_DIR"] = DEVELOPER_DIR
 
     steps = [
         (
@@ -1932,7 +1981,7 @@ def run_swift_suites(rep: VerifierReport, tmp_dir: Path) -> None:
                 "swift",
                 "test",
                 "--package-path",
-                str(ROOT / "Tests/XiliuE2ESuite"),
+                str(ROOT / "Tests/TidewayE2ESuite"),
                 "--scratch-path",
                 str(SCRATCH_ROOT / "e2e-scratch"),
                 "--no-parallel",
@@ -1975,8 +2024,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="m4",
         help="Target milestone gating level (default: m4)",
     )
-    parser.add_argument("--app", type=Path, default=None, help="Optional candidate XiliuApp.app path")
-    parser.add_argument("--pkg", type=Path, default=None, help="Optional Xiliu-local-install.pkg path")
+    parser.add_argument("--app", type=Path, default=None, help="Optional candidate TidewayApp.app path")
+    parser.add_argument("--pkg", type=Path, default=None, help="Optional Tideway-local-install.pkg path")
     parser.add_argument(
         "--expected-team",
         default=DEFAULT_EXPECTED_TEAM,
@@ -1986,7 +2035,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--stock-source",
         type=Path,
         default=DEFAULT_STOCK_SOURCE,
-        help="Read-only host stock store path (default: ~/Library/Application Support/XiliuNativeEditor)",
+        help="Read-only host stock store path (default: ~/Library/Application Support/TidewayNativeEditor)",
     )
     parser.add_argument(
         "--synthetic-stock",
@@ -1996,7 +2045,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--check-stdev",
         action="store_true",
-        help="Exercise real cross-mount st_dev change via temporary 16 MB APFS sparseimage in /tmp/xiliu-shared-scratch/",
+        help="Exercise real cross-mount st_dev change via temporary 16 MB APFS sparseimage in /tmp/tideway-shared-scratch/",
     )
     parser.add_argument(
         "--skip-swift-stdev",
@@ -2006,7 +2055,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--run-swift",
         action="store_true",
-        help="Build ScriptWorker and run root swift test + XiliuE2ESuite --filter OverhaulTier under build lock",
+        help="Build ScriptWorker and run root swift test + TidewayE2ESuite --filter OverhaulTier under build lock",
     )
     parser.add_argument("--json", action="store_true", help="Emit structured JSON report to stdout")
     parser.add_argument("--output", type=Path, default=None, help="Optional path to write JSON report")

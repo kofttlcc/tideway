@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>local.tideway.native.tunhelper</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Library/Application Support/TidewayLocal/versions/current/Tideway.app/Contents/Library/LaunchServices/NativeTUNHelper</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>local.tideway.native.tunhelper</key>
+		<true/>
+	</dict>
+	<key>UserName</key>
+	<string>root</string>
+	<key>RunAtLoad</key>
+	<false/>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>ExitTimeOut</key>
+	<integer>20</integer>
+</dict>
+</plist>

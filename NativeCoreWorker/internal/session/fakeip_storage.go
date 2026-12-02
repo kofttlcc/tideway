@@ -19,10 +19,12 @@ import (
 )
 
 const (
-	fakeIPStateFileName   = "xiliu-fakeip-state.json"
-	maxFakeIPMappings     = 65536
-	maxFakeIPStateBytes   = 16 * 1024 * 1024
-	fakeIPPersistDebounce = 250 * time.Millisecond
+	fakeIPStateFileName       = "tideway-fakeip-state.json"
+	legacyFakeIPStateFileName = "xiliu-fakeip-state.json"
+	maxFakeIPMappings         = 65536
+	maxFakeIPStateBytes       = 16 * 1024 * 1024
+	fakeIPPersistDebounce     = 20 * time.Second
+	fakeIPMaxPersistDelay     = 60 * time.Second
 )
 
 var _ adapter.FakeIPStorage = (*reloadableFakeIPStorage)(nil)
@@ -42,7 +44,7 @@ type fakeIPDiskState struct {
 }
 
 // reloadableFakeIPStorage is an adapter.FakeIPStorage retained by Engine across
-// in-place Reload() calls and atomically persisted to <workingDir>/xiliu-fakeip-state.json
+// in-place Reload() calls and atomically persisted to <workingDir>/tideway-fakeip-state.json
 // so active TUN/FakeIP mappings survive Stop/Start and worker restarts.
 // When the FakeIP CIDR changes, sing-box's fakeip.Store.Start() detects the metadata
 // mismatch and calls FakeIPReset() cleanly.
@@ -54,9 +56,11 @@ type reloadableFakeIPStorage struct {
 	loaded          bool
 	closed          bool
 	dirty           bool
+	firstDirtyAt    time.Time
 	seq             uint64
 	timer           *time.Timer
 	persistDebounce time.Duration
+	maxPersistDelay time.Duration
 
 	metadata     *adapter.FakeIPMetadata
 	addressCache map[netip.Addr]string
@@ -69,6 +73,7 @@ type reloadableFakeIPStorage struct {
 func newReloadableFakeIPStorage() *reloadableFakeIPStorage {
 	return &reloadableFakeIPStorage{
 		persistDebounce: fakeIPPersistDebounce,
+		maxPersistDelay: fakeIPMaxPersistDelay,
 		addressCache:    make(map[netip.Addr]string),
 		domainCache4:    make(map[string]netip.Addr),
 		domainCache6:    make(map[string]netip.Addr),
@@ -161,6 +166,10 @@ func (s *reloadableFakeIPStorage) storeLocked(address netip.Addr, domain string)
 }
 
 func (s *reloadableFakeIPStorage) schedulePersistLocked() {
+	now := time.Now()
+	if !s.dirty {
+		s.firstDirtyAt = now
+	}
 	s.dirty = true
 	s.seq++
 	if s.attachedDir == "" || s.closed {
@@ -169,6 +178,19 @@ func (s *reloadableFakeIPStorage) schedulePersistLocked() {
 	delay := s.persistDebounce
 	if delay <= 0 {
 		delay = fakeIPPersistDebounce
+	}
+	maxDelay := s.maxPersistDelay
+	if maxDelay <= 0 {
+		maxDelay = fakeIPMaxPersistDelay
+	}
+	// 若持續瀏覽導致首次變髒已接近上限，不再無限重置計時器
+	if maxDelay > delay && !s.firstDirtyAt.IsZero() {
+		remainingCeiling := maxDelay - now.Sub(s.firstDirtyAt)
+		if remainingCeiling <= 0 {
+			delay = time.Millisecond
+		} else if remainingCeiling < delay {
+			delay = remainingCeiling
+		}
 	}
 	if s.timer == nil {
 		s.timer = time.AfterFunc(delay, func() {
@@ -219,7 +241,12 @@ func readFakeIPStateFile(dir string) (*fakeIPDiskState, bool) {
 	statePath := filepath.Join(dir, fakeIPStateFileName)
 	fd, err := unix.Open(statePath, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, false
+		legacyPath := filepath.Join(dir, legacyFakeIPStateFileName)
+		fd, err = unix.Open(legacyPath, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return nil, false
+		}
+		statePath = legacyPath
 	}
 	file := os.NewFile(uintptr(fd), statePath)
 	defer func() { _ = file.Close() }()
@@ -247,7 +274,7 @@ func writeFakeIPStateAtomic(dir string, state fakeIPDiskState) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".xiliu-fakeip-state-*.tmp")
+	tmp, err := os.CreateTemp(dir, ".tideway-fakeip-state-*.tmp")
 	if err != nil {
 		return err
 	}
@@ -278,6 +305,7 @@ func writeFakeIPStateAtomic(dir string, state fakeIPDiskState) error {
 		return err
 	}
 	cleanupTmp = false
+	_ = os.Remove(filepath.Join(dir, legacyFakeIPStateFileName))
 	return nil
 }
 
@@ -285,6 +313,7 @@ func removeFakeIPStateFile(dir string) error {
 	if dir == "" {
 		return nil
 	}
+	_ = os.Remove(filepath.Join(dir, legacyFakeIPStateFileName))
 	err := os.Remove(filepath.Join(dir, fakeIPStateFileName))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -323,6 +352,7 @@ func (s *reloadableFakeIPStorage) AttachWorkingDir(workingDir string) error {
 	s.loaded = true
 	s.closed = false
 	s.dirty = false
+	s.firstDirtyAt = time.Time{}
 	s.seq++
 	s.mu.Unlock()
 
@@ -416,6 +446,7 @@ func (s *reloadableFakeIPStorage) Flush() error {
 	s.mu.Lock()
 	if s.seq == seq && s.attachedDir == targetDir {
 		s.dirty = false
+		s.firstDirtyAt = time.Time{}
 	}
 	s.mu.Unlock()
 	return nil
@@ -496,6 +527,7 @@ func (s *reloadableFakeIPStorage) FakeIPReset() error {
 		s.timer.Stop()
 	}
 	s.dirty = false
+	s.firstDirtyAt = time.Time{}
 	s.seq++
 	s.mu.Unlock()
 

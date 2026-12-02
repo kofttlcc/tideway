@@ -15,6 +15,8 @@
 #include <errno.h>
 #include <sys/acl.h>
 #include <sys/sysctl.h>
+#include <string.h>
+#include <strings.h>
 #include "trust.h"
 #include "trust_owner_darwin.h"
 
@@ -59,7 +61,7 @@ static BOOL codePolicy(NSDictionary *info,NSString *team,BOOL development){
  if(!development)return !info[(__bridge NSString *)kSecCodeInfoTeamIdentifier] && (flags.unsignedIntValue&2) && ent.count==0;
  if(team.length!=10 || [team rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"] invertedSet]].location!=NSNotFound || !same(info[(__bridge NSString *)kSecCodeInfoTeamIdentifier],team) || !(flags.unsignedIntValue&0x10000) || (flags.unsignedIntValue&2))return NO;
  NSArray *certificates=info[(__bridge NSString *)kSecCodeInfoCertificates];if(![certificates isKindOfClass:NSArray.class] || certificates.count==0)return NO;NSString *leaf=CFBridgingRelease(SecCertificateCopySubjectSummary((__bridge SecCertificateRef)certificates[0]));if(![leaf hasPrefix:@"Apple Development:"])return NO;
- NSString *identifier=info[(__bridge NSString *)kSecCodeInfoIdentifier];NSDictionary *allowed=same(identifier,@"local.xiliu.native.coreworker")?@{@"com.apple.application-identifier":[team stringByAppendingFormat:@".%@",identifier],@"com.apple.developer.team-identifier":team}:@{};for(NSString *key in ent){if(![ent[key] isEqual:allowed[key]])return NO;}return YES;
+ NSString *identifier=info[(__bridge NSString *)kSecCodeInfoIdentifier];NSDictionary *allowed=same(identifier,@"local.tideway.native.coreworker")?@{@"com.apple.application-identifier":[team stringByAppendingFormat:@".%@",identifier],@"com.apple.developer.team-identifier":team}:@{};for(NSString *key in ent){if(![ent[key] isEqual:allowed[key]])return NO;}return YES;
 }
 #include "protected_installation_darwin.h"
 static NSDictionary *actor(audit_token_t channel) {
@@ -79,7 +81,19 @@ static NSDictionary *peer(int fd) {
  return actor(channel);
 }
 #define REJECT(stage) do {*error=(stage);return NULL;} while(0)
-char *xiliu_parent_proof(int fd,const char *worker,const char *team,int *error) {
+static BOOL sameStatIdentity(NSString *path, const struct stat *expected) {
+ struct stat current = {0};
+ if (lstat(path.fileSystemRepresentation, &current) != 0) return NO;
+ return current.st_dev == expected->st_dev &&
+        current.st_ino == expected->st_ino &&
+        current.st_size == expected->st_size &&
+        current.st_mode == expected->st_mode &&
+        current.st_mtimespec.tv_sec == expected->st_mtimespec.tv_sec &&
+        current.st_mtimespec.tv_nsec == expected->st_mtimespec.tv_nsec &&
+        current.st_ctimespec.tv_sec == expected->st_ctimespec.tv_sec &&
+        current.st_ctimespec.tv_nsec == expected->st_ctimespec.tv_nsec;
+}
+char *tideway_parent_proof(int fd,const char *worker,const char *team,int *error) {
  *error=EPERM;if(trustAuxiliaryCleanup())return NULL;@autoreleasepool {
  if(!worker || !worker[0])REJECT(100);
  NSString *binary=@(worker);
@@ -120,8 +134,17 @@ char *xiliu_parent_proof(int fd,const char *worker,const char *team,int *error) 
 
  NSString *app=contents.stringByDeletingLastPathComponent;
  if(![app.lastPathComponent hasSuffix:@".app"])REJECT(101);
+ NSString *codeResourcesPath=[contents stringByAppendingPathComponent:@"_CodeSignature/CodeResources"];
+ struct stat binaryStatBefore={0},manifestStatBefore={0},peerStatBefore={0},codeResStatBefore={0};
+ BOOL hasCodeResStat=(lstat(codeResourcesPath.fileSystemRepresentation,&codeResStatBefore)==0);
+ if(lstat(binary.fileSystemRepresentation,&binaryStatBefore)!=0 ||
+    lstat(manifestPath.fileSystemRepresentation,&manifestStatBefore)!=0 ||
+    lstat([p[@"path"] fileSystemRepresentation],&peerStatBefore)!=0)REJECT(101);
+
+ // Single nested signature verification for the outer .app bundle; tail check
+ // enforces TOCTOU immutability of manifest, worker, peer, and CodeResources.
  NSDictionary *outer=signing(app,YES),*selfInfo=signing(binary,NO);
- if(!outer || !selfInfo || !same(selfInfo[(__bridge NSString *)kSecCodeInfoIdentifier],@"local.xiliu.native.coreworker"))REJECT(102);
+ if(!outer || !selfInfo || !same(selfInfo[(__bridge NSString *)kSecCodeInfoIdentifier],@"local.tideway.native.coreworker"))REJECT(102);
  NSData *bytes=boundedData(manifestPath,262144);if(!bytes)REJECT(103);
  NSDictionary *m=trustJSON(bytes);
  if(![m isKindOfClass:NSDictionary.class] || ![m[@"format"] isKindOfClass:NSNumber.class] || [m[@"format"] integerValue]<1)REJECT(104);
@@ -138,13 +161,28 @@ char *xiliu_parent_proof(int fd,const char *worker,const char *team,int *error) 
   } else if(!validTeamIdentifier(effectiveTeam))REJECT(111);
  }
 
+ NSMutableDictionary<NSString *, NSString *> *prehashed=[NSMutableDictionary dictionary];
+ if([p[@"path"] isKindOfClass:NSString.class] && [p[@"sha256"] isKindOfClass:NSString.class] && [p[@"sha256"] length]==64) {
+  prehashed[p[@"path"]]=p[@"sha256"];
+ }
+ NSString *workerSHA=hashFile(binary);
+ if(!workerSHA)REJECT(106);
+ prehashed[binary]=workerSHA;
+
  NSDictionary *workers=m[@"workers"],*workerPin=workers[binary.lastPathComponent];
- if(![workers isKindOfClass:NSDictionary.class] || workers.count<1 || ![workerPin isKindOfClass:NSDictionary.class] || !same(hashFile(binary),workerPin[@"sha256"]) || !same(cdhash(selfInfo),workerPin[@"cdhash"]))REJECT(106);
+ if(![workers isKindOfClass:NSDictionary.class] || workers.count<1 || ![workerPin isKindOfClass:NSDictionary.class] || !same(workerSHA,workerPin[@"sha256"]) || !same(cdhash(selfInfo),workerPin[@"cdhash"]))REJECT(106);
  if(!codePolicy(outer,effectiveTeam,development) || !codePolicy(selfInfo,effectiveTeam,development))REJECT(107);
  NSString *workerRel=([binary hasPrefix:[contents stringByAppendingString:@"/"]] && binary.length>contents.length+1) ? [binary substringFromIndex:contents.length+1] : @"Helpers/NativeCoreWorker";
- if(development && !installationRole(contents,workerRel,workerRel,@{@"identifier":@"local.xiliu.native.coreworker",@"sha256":workerPin[@"sha256"],@"cdhash":workerPin[@"cdhash"]},effectiveTeam))REJECT(108);
+
+ NSDictionary *verifiedManifest=nil;
+ if(development) {
+  if(!isProtectedAppContents(contents) || !protectedPath(contents) || !same(outer[(__bridge NSString *)kSecCodeInfoTeamIdentifier],effectiveTeam) || !same(selfInfo[(__bridge NSString *)kSecCodeInfoTeamIdentifier],effectiveTeam) || !same(outer[(__bridge NSString *)kSecCodeInfoIdentifier],@"local.tideway.app.native.development"))REJECT(111);
+  // Perform full Installation.json + component verification ONCE per proof call.
+  verifiedManifest=trustInstallationCached(contents,effectiveTeam,workerRel,prehashed);
+  if(!verifiedManifest)REJECT(108);
+  if(!installationRoleFromManifest(verifiedManifest,workerRel,workerRel,@{@"identifier":@"local.tideway.native.coreworker",@"sha256":workerPin[@"sha256"],@"cdhash":workerPin[@"cdhash"]}))REJECT(108);
+ }
  if(ordinary){if(outer[(__bridge NSString *)kSecCodeInfoTeamIdentifier] || selfInfo[(__bridge NSString *)kSecCodeInfoTeamIdentifier] || geteuid()==0)REJECT(110);}
- if(development){if(!isProtectedAppContents(contents) || !protectedPath(contents) || !same(outer[(__bridge NSString *)kSecCodeInfoTeamIdentifier],effectiveTeam) || !same(selfInfo[(__bridge NSString *)kSecCodeInfoTeamIdentifier],effectiveTeam) || !same(outer[(__bridge NSString *)kSecCodeInfoIdentifier],@"local.xiliu.app.native.development"))REJECT(111);}
 
  NSArray *parents=m[@"parents"];if(![parents isKindOfClass:NSArray.class] || parents.count==0 || parents.count>8)REJECT(113);BOOL matched=NO;
  for(NSDictionary *pin in parents){
@@ -154,8 +192,12 @@ char *xiliu_parent_proof(int fd,const char *worker,const char *team,int *error) 
   BOOL closed=(same(relative,@"XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent") || same(relative,@"Library/LaunchServices/NativeTUNHelper"));
   if(!closed)REJECT(115);
   NSString *path=[contents stringByAppendingPathComponent:relative];
-  NSDictionary *parentCode=signing(path,NO);
-  if(!codePolicy(parentCode,effectiveTeam,development) || (development && !installationRole(contents,workerRel,relative,pin,effectiveTeam)))REJECT(116);
+  if(development) {
+   if(!installationRoleFromManifest(verifiedManifest,workerRel,relative,pin))REJECT(116);
+  } else {
+   NSDictionary *parentCode=signing(path,NO);
+   if(!codePolicy(parentCode,effectiveTeam,NO))REJECT(116);
+  }
   if(same(path,p[@"path"]) && same(pin[@"sha256"],p[@"sha256"]) && same(pin[@"cdhash"],p[@"cdhash"]) && same(pin[@"identifier"],p[@"identifier"]))matched=YES;
  }
  if(!matched)REJECT(117);
@@ -167,7 +209,7 @@ char *xiliu_parent_proof(int fd,const char *worker,const char *team,int *error) 
   if(!maybeAgent)REJECT(122);
   NSString *agent=[contents stringByAppendingPathComponent:@"XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent"];
   NSDictionary *pin=m[@"originAgent"];
-  if(![pin isKindOfClass:NSDictionary.class] || !installationRole(contents,workerRel,@"XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent",pin,effectiveTeam) ||
+  if(![pin isKindOfClass:NSDictionary.class] || !installationRoleFromManifest(verifiedManifest,workerRel,@"XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent",pin) ||
      [maybeAgent[@"uid"] unsignedIntValue]==0 || !protectedPath(agent) ||
      !same(maybeAgent[@"path"],agent) || !same(maybeAgent[@"sha256"],pin[@"sha256"]) ||
      !same(maybeAgent[@"cdhash"],pin[@"cdhash"]) || !same(maybeAgent[@"identifier"],pin[@"identifier"]))REJECT(119);
@@ -177,17 +219,21 @@ char *xiliu_parent_proof(int fd,const char *worker,const char *team,int *error) 
  NSString *profilesPath=[contents stringByAppendingPathComponent:@"Resources/NativeWorkerProfiles.json"];
  NSString *profilesSHA=@"";
  if(access(profilesPath.fileSystemRepresentation,F_OK)==0) {
-  profilesSHA=hashFile(profilesPath)?:@"";
+  profilesSHA=prehashed[profilesPath] ?: hashFile(profilesPath) ?: @"";
   if(m[@"profilesSHA256"] && !same(profilesSHA,m[@"profilesSHA256"]))REJECT(121);
  }
  NSArray *bindings=[m[@"bindings"] isKindOfClass:NSArray.class]?m[@"bindings"]:@[];
- if(!signing(app,YES) || ![boundedData(manifestPath,262144) isEqual:bytes])REJECT(123);
+ if(![boundedData(manifestPath,262144) isEqual:bytes] ||
+    !sameStatIdentity(binary,&binaryStatBefore) ||
+    !sameStatIdentity(manifestPath,&manifestStatBefore) ||
+    !sameStatIdentity(p[@"path"],&peerStatBefore) ||
+    (hasCodeResStat && !sameStatIdentity(codeResourcesPath,&codeResStatBefore)))REJECT(123);
  NSDictionary *result=@{
   @"parent":p,
   @"principal":principal,
   @"mode":mode,
   @"contents":contents,
-  @"manifestSHA256":hashFile(manifestPath)?:@"",
+  @"manifestSHA256":trustDataHash(bytes)?:@"",
   @"profilesSHA256":profilesSHA,
   @"bindings":bindings,
   @"noWireGrants":@YES
@@ -198,14 +244,14 @@ char *xiliu_parent_proof(int fd,const char *worker,const char *team,int *error) 
  memcpy(value,out.bytes,out.length);value[out.length]=0;*error=0;return value;
  }
 }
-void xiliu_parent_free(void *value){free(value);}
+void tideway_parent_free(void *value){free(value);}
 static char *brokerJSON(NSDictionary *object,int *error) {
  if(!object || trustAuxiliaryCleanup()){*error=EPERM;return NULL;}NSData *d=[NSJSONSerialization dataWithJSONObject:object options:NSJSONWritingSortedKeys error:nil];if(!d || d.length>262144){*error=EINVAL;return NULL;}char *r=malloc(d.length+1);if(!r){*error=ENOMEM;return NULL;}memcpy(r,d.bytes,d.length);r[d.length]=0;*error=0;return r;
 }
-char *xiliu_broker_self(int *error) {
+char *tideway_broker_self(int *error) {
  @autoreleasepool {audit_token_t t={{0}};mach_msg_type_number_t n=TASK_AUDIT_TOKEN_COUNT;if(task_info(mach_task_self(),TASK_AUDIT_TOKEN,(task_info_t)&t,&n)!=KERN_SUCCESS || n!=TASK_AUDIT_TOKEN_COUNT){*error=EPERM;return NULL;}return brokerJSON(actor(t),error);}
 }
-char *xiliu_broker_resource(int fd,int *error) {
+char *tideway_broker_resource(int fd,int *error) {
  @autoreleasepool {
  struct stat a={0},b={0};if(fstat(fd,&a)){*error=errno;return NULL;}
  NSMutableDictionary *r=[@{@"device":@((uint64_t)a.st_dev),@"inode":@((uint64_t)a.st_ino),@"mode":@((uint32_t)(a.st_mode&S_IFMT))} mutableCopy];
@@ -218,4 +264,102 @@ char *xiliu_broker_resource(int fd,int *error) {
  } else { *error=ENOTSUP;return NULL; }
  if(fstat(fd,&b) || a.st_dev!=b.st_dev || a.st_ino!=b.st_ino || a.st_mode!=b.st_mode){*error=ESTALE;return NULL;}return brokerJSON(r,error);
  }
+}
+
+int tideway_broker_verify_utun_fast(
+    int fd,
+    uint64_t expected_dev,
+    uint64_t expected_ino,
+    uint32_t expected_mode,
+    uint64_t expected_object,
+    uint32_t expected_control_id,
+    uint32_t expected_unit
+) {
+ struct stat st = {0};
+ if (fstat(fd, &st) != 0) {
+  return errno ? errno : EBADF;
+ }
+ if ((uint64_t)st.st_dev != expected_dev ||
+     (uint64_t)st.st_ino != expected_ino ||
+     (uint32_t)(st.st_mode & S_IFMT) != expected_mode ||
+     !S_ISSOCK(st.st_mode)) {
+  return ESTALE;
+ }
+ struct socket_fdinfo info = {0};
+ if (proc_pidfdinfo(getpid(), fd, PROC_PIDFDSOCKETINFO, &info, sizeof(info)) != (int)sizeof(info)) {
+  return errno ? errno : ESTALE;
+ }
+ if (!info.psi.soi_so ||
+     info.psi.soi_so != expected_object ||
+     info.psi.soi_kind != SOCKINFO_KERN_CTL) {
+  return ESTALE;
+ }
+ struct kern_ctl_info *k = &info.psi.soi_proto.pri_kern_ctl;
+ if (k->kcsi_id != expected_control_id ||
+     k->kcsi_unit != expected_unit ||
+     strncmp(k->kcsi_name, "com.apple.net.utun_control", sizeof(k->kcsi_name)) != 0) {
+  return ESTALE;
+ }
+ return 0;
+}
+
+int tideway_parent_peer_matches(
+    int fd,
+    int expected_pid,
+    uint32_t expected_uid,
+    uint32_t expected_exec_version,
+    uint64_t expected_start_sec,
+    uint64_t expected_start_usec,
+    const char *expected_boot_id,
+    int require_ppid
+) {
+ if (fd < 0 || expected_pid <= 0 || !expected_boot_id || !expected_boot_id[0]) {
+  return EINVAL;
+ }
+ if (require_ppid && getppid() != expected_pid) {
+  return EPERM;
+ }
+ audit_token_t channel = {{0}};
+ socklen_t length = sizeof(channel);
+ pid_t pid = 0;
+ socklen_t pl = sizeof(pid);
+ if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &channel, &length) != 0 ||
+     length != sizeof(channel) ||
+     getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &pl) != 0 ||
+     pid != expected_pid ||
+     audit_token_to_pid(channel) != pid ||
+     audit_token_to_euid(channel) != expected_uid ||
+     audit_token_to_pidversion(channel) != expected_exec_version) {
+  return ESTALE;
+ }
+ task_name_t task = MACH_PORT_NULL;
+ if (task_name_for_pid(mach_task_self(), pid, &task) != KERN_SUCCESS) {
+  return ESTALE;
+ }
+ audit_token_t live = {{0}};
+ mach_msg_type_number_t count = TASK_AUDIT_TOKEN_COUNT;
+ int ok = (task_info(task, TASK_AUDIT_TOKEN, (task_info_t)&live, &count) == KERN_SUCCESS &&
+           count == TASK_AUDIT_TOKEN_COUNT &&
+           memcmp(&live, &channel, sizeof(live)) == 0);
+ mach_port_deallocate(mach_task_self(), task);
+ if (!ok) {
+  return ESTALE;
+ }
+ struct proc_bsdinfo bsd = {0};
+ if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, sizeof(bsd)) != (int)sizeof(bsd) ||
+     bsd.pbi_pid != (uint32_t)pid ||
+     bsd.pbi_uid != expected_uid ||
+     (uint64_t)bsd.pbi_start_tvsec != expected_start_sec ||
+     (uint64_t)bsd.pbi_start_tvusec != expected_start_usec) {
+  return ESTALE;
+ }
+ char boot[64] = {0};
+ size_t bootLength = sizeof(boot);
+ if (sysctlbyname("kern.bootsessionuuid", boot, &bootLength, NULL, 0) != 0 || !boot[0]) {
+  return ESTALE;
+ }
+ if (strcasecmp(boot, expected_boot_id) != 0) {
+  return ESTALE;
+ }
+ return 0;
 }

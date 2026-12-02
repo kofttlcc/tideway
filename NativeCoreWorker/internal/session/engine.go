@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -22,8 +23,8 @@ import (
 	"github.com/sagernet/sing/common/json"
 	"github.com/sagernet/sing/service"
 	"github.com/sagernet/sing/service/filemanager"
-	"local.xiliu/nativeworker/internal/parent"
-	"local.xiliu/nativeworker/internal/platform"
+	"local.tideway/nativeworker/internal/parent"
+	"local.tideway/nativeworker/internal/platform"
 )
 
 const (
@@ -67,6 +68,7 @@ type Status struct {
 	BoxCloses                uint64            `json:"boxCloses"`
 	Dirty                    bool              `json:"dirty"`
 	FirstError               string            `json:"firstError,omitempty"`
+	OwnerLookupMode          string            `json:"ownerLookupMode,omitempty"`
 	Stop                     *StopReceipt      `json:"stop,omitempty"`
 	Platform                 *platform.Receipt `json:"platform,omitempty"`
 }
@@ -80,6 +82,7 @@ type activeRun struct {
 	core         *box.Box
 	closeCore    func() error
 	plat         *platform.Platform
+	host         *platform.DarwinHost
 	cancel       context.CancelFunc
 
 	closeOnce sync.Once
@@ -296,7 +299,7 @@ func (e *Engine) Start(ctx context.Context, raw []byte, workingDir string, tunOw
 	e.op.Lock()
 	defer e.op.Unlock()
 
-	return e.startLocked(ctx, raw, workingDir, tunOwner)
+	return e.startLockedWithOptions(ctx, raw, workingDir, tunOwner, nil)
 }
 
 func (e *Engine) validatePrincipalLocked() error {
@@ -316,7 +319,7 @@ func (e *Engine) validatePrincipalLocked() error {
 	return nil
 }
 
-func (e *Engine) startLocked(ctx context.Context, raw []byte, workingDir string, tunOwner *platform.OwnedTUNFD) error {
+func (e *Engine) startLockedWithOptions(ctx context.Context, raw []byte, workingDir string, tunOwner *platform.OwnedTUNFD, preParsed *option.Options) error {
 	closeUnowned := func() error {
 		if tunOwner != nil {
 			err := tunOwner.CloseDescriptor()
@@ -416,11 +419,21 @@ func (e *Engine) startLocked(ctx context.Context, raw []byte, workingDir string,
 	if err != nil {
 		return failBeforeRun(fmt.Errorf("%w: %v", ErrInvalidConfig, err), false)
 	}
-	opts, err := json.UnmarshalExtendedContext[option.Options](ctxCore, raw)
-	if err != nil {
-		return failBeforeRun(fmt.Errorf("%w: %v", ErrInvalidConfig, err), false)
+	var opts option.Options
+	if preParsed != nil {
+		opts = *preParsed
+	} else {
+		opts, err = json.UnmarshalExtendedContext[option.Options](ctxCore, raw)
+		if err != nil {
+			return failBeforeRun(fmt.Errorf("%w: %v", ErrInvalidConfig, err), false)
+		}
 	}
 	normalizeRuntimeOptions(&opts, hasTUNFD)
+	if configUsesProcessMatchingRules(&opts) {
+		host.SetOwnerLookupMode(platform.OwnerLookupStrict)
+	} else {
+		host.SetOwnerLookupMode(platform.OwnerLookupFastObservation)
+	}
 	instance, err := box.New(box.Options{
 		Options: opts,
 		Context: ctxCore,
@@ -454,6 +467,7 @@ func (e *Engine) startLocked(ctx context.Context, raw []byte, workingDir string,
 		ctx:          ctxCore,
 		core:         instance,
 		plat:         p,
+		host:         host,
 		cancel:       cancel,
 		stopping:     make(chan struct{}),
 		done:         make(chan struct{}),
@@ -507,6 +521,26 @@ func (e *Engine) startLocked(ctx context.Context, raw []byte, workingDir string,
 		return combined
 	}
 
+	if opts.Route != nil && len(opts.Route.RuleSet) > 0 && instance.Router() != nil {
+		for i := range opts.Route.RuleSet {
+			for _, tag := range opts.Route.RuleSet[i].Tag {
+				rs, ok := instance.Router().RuleSet(tag)
+				if !ok || rs == nil {
+					continue
+				}
+				if rs.Metadata().ContainsProcessRule {
+					host.SetOwnerLookupMode(platform.OwnerLookupStrict)
+				} else {
+					rs.RegisterCallback(func(updated adapter.RuleSet) {
+						if updated != nil && updated.Metadata().ContainsProcessRule {
+							host.SetOwnerLookupMode(platform.OwnerLookupStrict)
+						}
+					})
+				}
+			}
+		}
+	}
+
 	e.mu.Lock()
 	e.active = run
 	e.state = StateRunning
@@ -544,7 +578,8 @@ func (e *Engine) Reload(ctx context.Context, raw []byte, workingDir string, tunO
 		return errors.Join(principalErr, closeUnowned())
 	}
 
-	if _, err := parseOptions(ctx, raw, workingDir); err != nil {
+	parsedOpts, err := parseOptions(ctx, raw, workingDir)
+	if err != nil {
 		e.mu.Lock()
 		e.recordFirstErrorLocked(err)
 		e.mu.Unlock()
@@ -554,8 +589,14 @@ func (e *Engine) Reload(ctx context.Context, raw []byte, workingDir string, tunO
 	if _, err := e.stopLocked(ctx); err != nil {
 		return errors.Join(err, closeUnowned())
 	}
+	if e.fakeIPStorage != nil {
+		_ = e.fakeIPStorage.Flush()
+	}
+	debug.FreeOSMemory()
 
-	return e.startLocked(ctx, raw, workingDir, tunOwner)
+	err = e.startLockedWithOptions(ctx, raw, workingDir, tunOwner, &parsedOpts)
+	debug.FreeOSMemory()
+	return err
 }
 
 // Stop executes a single-Wait teardown of the active Box and platform host.
@@ -568,6 +609,7 @@ func (e *Engine) Stop(ctx context.Context) (StopReceipt, error) {
 	if e.fakeIPStorage != nil {
 		_ = e.fakeIPStorage.Flush()
 	}
+	debug.FreeOSMemory()
 	return receipt, err
 }
 
@@ -708,6 +750,9 @@ func (e *Engine) Status() Status {
 		st.HasTUNFD = run.hasTUNFD
 		st.WorkingDir = run.workingDir
 		st.SourceDigest = run.sourceDigest
+		if run.host != nil {
+			st.OwnerLookupMode = run.host.OwnerLookupMode().String()
+		}
 		if run.plat != nil {
 			r := run.plat.Receipt()
 			st.Platform = &r
@@ -868,4 +913,83 @@ func stripAAAAFromFakeIPDNSRules(rules []option.DNSRule, fakeIPTags map[string]s
 		}
 	}
 	return kept
+}
+
+func configUsesProcessMatchingRules(opts *option.Options) bool {
+	if opts == nil {
+		return false
+	}
+	if opts.Route != nil {
+		if routeRulesUseProcess(opts.Route.Rules) {
+			return true
+		}
+		for i := range opts.Route.RuleSet {
+			rs := &opts.Route.RuleSet[i]
+			if rs.Type == "" || rs.Type == C.RuleSetTypeInline {
+				if headlessRulesUseProcess(rs.InlineOptions.Rules) {
+					return true
+				}
+			}
+		}
+	}
+	if opts.DNS != nil && dnsRulesUseProcess(opts.DNS.Rules) {
+		return true
+	}
+	return false
+}
+
+func routeRulesUseProcess(rules []option.Rule) bool {
+	for i := range rules {
+		switch rules[i].Type {
+		case "", C.RuleTypeDefault:
+			r := &rules[i].DefaultOptions
+			if len(r.ProcessName) > 0 || len(r.ProcessPath) > 0 || len(r.ProcessPathRegex) > 0 ||
+				len(r.PackageName) > 0 || len(r.PackageNameRegex) > 0 ||
+				len(r.User) > 0 || len(r.UserID) > 0 {
+				return true
+			}
+		case C.RuleTypeLogical:
+			if routeRulesUseProcess(rules[i].LogicalOptions.Rules) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func dnsRulesUseProcess(rules []option.DNSRule) bool {
+	for i := range rules {
+		switch rules[i].Type {
+		case "", C.RuleTypeDefault:
+			r := &rules[i].DefaultOptions
+			if len(r.ProcessName) > 0 || len(r.ProcessPath) > 0 || len(r.ProcessPathRegex) > 0 ||
+				len(r.PackageName) > 0 || len(r.PackageNameRegex) > 0 ||
+				len(r.User) > 0 || len(r.UserID) > 0 {
+				return true
+			}
+		case C.RuleTypeLogical:
+			if dnsRulesUseProcess(rules[i].LogicalOptions.Rules) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func headlessRulesUseProcess(rules []option.HeadlessRule) bool {
+	for i := range rules {
+		switch rules[i].Type {
+		case "", C.RuleTypeDefault:
+			r := &rules[i].DefaultOptions
+			if len(r.ProcessName) > 0 || len(r.ProcessPath) > 0 || len(r.ProcessPathRegex) > 0 ||
+				len(r.PackageName) > 0 || len(r.PackageNameRegex) > 0 {
+				return true
+			}
+		case C.RuleTypeLogical:
+			if headlessRulesUseProcess(rules[i].LogicalOptions.Rules) {
+				return true
+			}
+		}
+	}
+	return false
 }

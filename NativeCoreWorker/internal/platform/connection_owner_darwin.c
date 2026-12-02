@@ -1,7 +1,7 @@
 //go:build darwin && cgo
 
 #include "native_darwin.h"
-typedef struct { int udp, ipv6, destination; uint16_t local_port, remote_port; unsigned char local[16], remote[16]; uint64_t budget_ns; uint32_t principal_uid; int root_authorized; } xiliu_socket_query;
+typedef struct { int udp, ipv6, destination; uint16_t local_port, remote_port; unsigned char local[16], remote[16]; uint64_t budget_ns; uint32_t principal_uid; int root_authorized; } tideway_socket_query;
 #include <libproc.h>
 #include <sys/proc_info.h>
 #include <sys/proc.h>
@@ -29,7 +29,7 @@ static int inventory(pid_t *pids,uid_t uid) {
     for(int i=0;i<count;i++)if(pids[i]<=0 || (i && pids[i]==pids[i-1]))return -1;
     return count;
 }
-static const struct in_sockinfo *match(const struct socket_info *s,const xiliu_socket_query *q) {
+static const struct in_sockinfo *match(const struct socket_info *s,const tideway_socket_query *q) {
     const struct in_sockinfo *ip;
     // Allow AF_INET6 dual-stack sockets (IPV6_V6ONLY=0) for IPv4 queries; insi_vflag confirms active IPv4 tuple.
     if(q->ipv6 ? (s->soi_family!=AF_INET6) : (s->soi_family!=AF_INET && s->soi_family!=AF_INET6))return NULL;
@@ -67,7 +67,7 @@ static int scan_pid(
     pid_t pid,
     uid_t current,
     uint64_t deadline,
-    const xiliu_socket_query *query,
+    const tideway_socket_query *query,
     struct proc_fdinfo **fds_ptr,
     int *fds_cap,
     unsigned *total,
@@ -145,7 +145,7 @@ static int scan_pid(
     }
     return 0;
 }
-static int find_owner(const xiliu_socket_query *query, XP2Owner *owner) {
+static int find_owner(const tideway_socket_query *query, XP2Owner *owner) {
     char *path=owner->path;
     // Unprivileged UI-origin traffic only. Root / cross-user coverage needs a separate policy.
     if(!query || !owner || !query->local_port)return -EINVAL;
@@ -199,7 +199,7 @@ static int find_owner(const xiliu_socket_query *query, XP2Owner *owner) {
     free(fds);free(pids);free(after);return result;
 }
 
-static int parse_socket_query(int protocol,const char *source,int sport,const char *destination,int dport,uint64_t budget_ns,uint32_t principal_uid,int root_authorized,xiliu_socket_query *query) {
+static int parse_socket_query(int protocol,const char *source,int sport,const char *destination,int dport,uint64_t budget_ns,uint32_t principal_uid,int root_authorized,tideway_socket_query *query) {
     if(!query || !source || !destination || sport<=0 || sport>65535 || dport<=0 || dport>65535 || (protocol!=6 && protocol!=17))return EINVAL;
     memset(query,0,sizeof(*query));query->udp=protocol==17;query->destination=1;
     query->principal_uid=principal_uid;query->root_authorized=root_authorized;query->local_port=(uint16_t)sport;query->remote_port=(uint16_t)dport;query->budget_ns=budget_ns;
@@ -430,52 +430,272 @@ void xp3_free_inventory(XP3SocketEntry *entries,pid_t *pids) {
     free(pids);
 }
 
-int xp3_verify_socket_owner(int protocol,const char *source,int sport,const char *destination,int dport,int32_t pid,int32_t fd,uint64_t socket_object,uint64_t socket_generation,uint64_t budget_ns,uint32_t principal_uid,int root_authorized,XP2Owner *owner) {
-    if(!owner || pid<=0 || fd<0 || !socket_object || !socket_generation)return EINVAL;
-    memset(owner,0,sizeof(*owner));
-    xiliu_socket_query query={0};
-    int perr=parse_socket_query(protocol,source,sport,destination,dport,budget_ns,principal_uid,root_authorized,&query);
-    if(perr!=0)return perr;
-    uid_t current=query.principal_uid;
-    if(!current || (geteuid()==0 ? !query.root_authorized : (getuid()!=geteuid() || current!=geteuid())))return EPERM;
-    uint64_t start=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);if(!start)return EIO;
-    uint64_t deadline=start+(query.budget_ns?query.budget_ns:SCAN_NS);
-    task_name_t task=MACH_PORT_NULL;int stage=4;int result=ENOENT;
-    audit_token_t first={{0}},last={{0}};
-    struct socket_fdinfo check={0};errno=0;
-    if(proc_pidfdinfo(pid,fd,PROC_PIDFDSOCKETINFO,&check,sizeof(check))!=sizeof(check)){result=errno?:ENOENT;goto done;}
-    const struct in_sockinfo *matched=match(&check.psi,&query);
-    if(!matched || check.psi.soi_so!=socket_object || matched->insi_gencnt!=socket_generation){result=ENOENT;goto done;}
-    stage=5;
-    if(task_name_for_pid(mach_task_self(),pid,&task)!=KERN_SUCCESS || !token(task,pid,current,&first)){result=EPERM;goto done;}
-    stage=6;errno=0;
-    memset(&check,0,sizeof(check));
-    if(proc_pidfdinfo(pid,fd,PROC_PIDFDSOCKETINFO,&check,sizeof(check))!=sizeof(check)){result=errno?:ESTALE;goto done;}
-    const struct in_sockinfo *again=match(&check.psi,&query);
-    if(!again || check.psi.soi_so!=socket_object || again->insi_gencnt!=socket_generation){result=ESTALE;goto done;}
-    stage=7;
-    int length=proc_pidpath_audittoken(&first,owner->path,4096);
-    if(length<=0 || length>=4096 || owner->path[0]!='/' || !token(task,pid,current,&last) || memcmp(&first,&last,sizeof(first)) || expired(deadline)){
-        result=expired(deadline)?ETIMEDOUT:EPERM;goto done;
+static int finalize_verified_owner(
+    task_name_t task,
+    int32_t pid,
+    int32_t fd,
+    uint64_t socket_object,
+    uint64_t socket_generation,
+    uid_t current,
+    uint64_t deadline,
+    const audit_token_t *first,
+    uint64_t cached_start_sec,
+    uint64_t cached_start_usec,
+    uint32_t cached_pidversion,
+    int *out_path_cache_hit,
+    XP2Owner *owner
+) {
+    if (out_path_cache_hit) *out_path_cache_hit = 0;
+    struct proc_bsdinfo bsd = {0};
+    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, sizeof(bsd)) != sizeof(bsd) || bsd.pbi_uid != current) {
+        return EPERM;
     }
-    struct proc_bsdinfo bsd={0};
-    if(proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&bsd,sizeof(bsd))!=sizeof(bsd) || bsd.pbi_uid!=current || !audit_token_to_pidversion(last)){
-        result=EPERM;goto done;
+    uint32_t pidversion = (uint32_t)audit_token_to_pidversion(*first);
+    if (!pidversion) {
+        return EPERM;
     }
-    owner->pid=(uint32_t)pid;owner->uid=current;owner->gid=bsd.pbi_gid;owner->execution_version=audit_token_to_pidversion(last);
-    owner->start_seconds=bsd.pbi_start_tvsec;owner->start_microseconds=bsd.pbi_start_tvusec;
-    owner->fd=fd;owner->socket_generation=socket_generation;owner->socket_object=socket_object;
-    result=0;
+    int can_skip_path = cached_pidversion != 0
+        && cached_pidversion == pidversion
+        && cached_start_sec == (uint64_t)bsd.pbi_start_tvsec
+        && cached_start_usec == (uint64_t)bsd.pbi_start_tvusec;
+
+    audit_token_t last = {{0}};
+    if (can_skip_path) {
+        if (!token(task, pid, current, &last) || memcmp(first, &last, sizeof(*first)) != 0 || expired(deadline)) {
+            return expired(deadline) ? ETIMEDOUT : EPERM;
+        }
+        owner->path[0] = '\0';
+        if (out_path_cache_hit) *out_path_cache_hit = 1;
+    } else {
+        int length = proc_pidpath_audittoken((audit_token_t *)first, owner->path, 4096);
+        if (length <= 0 || length >= 4096 || owner->path[0] != '/' ||
+            !token(task, pid, current, &last) || memcmp(first, &last, sizeof(*first)) != 0 || expired(deadline)) {
+            return expired(deadline) ? ETIMEDOUT : EPERM;
+        }
+    }
+
+    owner->pid = (uint32_t)pid;
+    owner->uid = current;
+    owner->gid = bsd.pbi_gid;
+    owner->execution_version = (uint32_t)audit_token_to_pidversion(last);
+    owner->start_seconds = bsd.pbi_start_tvsec;
+    owner->start_microseconds = bsd.pbi_start_tvusec;
+    owner->fd = fd;
+    owner->socket_generation = socket_generation;
+    owner->socket_object = socket_object;
+    return 0;
+}
+
+int xp3_verify_socket_owner_cached(
+    int protocol, const char *source, int sport,
+    const char *destination, int dport,
+    int32_t pid, int32_t fd, uint64_t socket_object, uint64_t socket_generation,
+    uint64_t budget_ns, uint32_t principal_uid, int root_authorized,
+    uint64_t cached_start_sec, uint64_t cached_start_usec, uint32_t cached_pidversion,
+    int *out_path_cache_hit, XP2Owner *owner
+) {
+    if (out_path_cache_hit) *out_path_cache_hit = 0;
+    if (!owner || pid <= 0 || fd < 0 || !socket_object || !socket_generation) return EINVAL;
+    memset(owner, 0, sizeof(*owner));
+    tideway_socket_query query = {0};
+    int perr = parse_socket_query(protocol, source, sport, destination, dport, budget_ns, principal_uid, root_authorized, &query);
+    if (perr != 0) return perr;
+    uid_t current = query.principal_uid;
+    if (!current || (geteuid() == 0 ? !query.root_authorized : (getuid() != geteuid() || current != geteuid()))) return EPERM;
+    uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    if (!start) return EIO;
+    uint64_t deadline = start + (query.budget_ns ? query.budget_ns : SCAN_NS);
+    task_name_t task = MACH_PORT_NULL;
+    int stage = 4;
+    int result = ENOENT;
+    audit_token_t first = {{0}};
+    struct socket_fdinfo check = {0};
+    errno = 0;
+    if (proc_pidfdinfo(pid, fd, PROC_PIDFDSOCKETINFO, &check, sizeof(check)) != sizeof(check)) {
+        result = errno ? errno : ENOENT;
+        goto done;
+    }
+    const struct in_sockinfo *matched = match(&check.psi, &query);
+    if (!matched || check.psi.soi_so != socket_object || matched->insi_gencnt != socket_generation) {
+        result = ENOENT;
+        goto done;
+    }
+    stage = 5;
+    if (task_name_for_pid(mach_task_self(), pid, &task) != KERN_SUCCESS || !token(task, pid, current, &first)) {
+        result = EPERM;
+        goto done;
+    }
+    stage = 6;
+    errno = 0;
+    memset(&check, 0, sizeof(check));
+    if (proc_pidfdinfo(pid, fd, PROC_PIDFDSOCKETINFO, &check, sizeof(check)) != sizeof(check)) {
+        result = errno ? errno : ESTALE;
+        goto done;
+    }
+    const struct in_sockinfo *again = match(&check.psi, &query);
+    if (!again || check.psi.soi_so != socket_object || again->insi_gencnt != socket_generation) {
+        result = ESTALE;
+        goto done;
+    }
+    stage = 7;
+    result = finalize_verified_owner(
+        task, pid, fd, socket_object, socket_generation, current, deadline, &first,
+        cached_start_sec, cached_start_usec, cached_pidversion, out_path_cache_hit, owner
+    );
  done:
-    if(task!=MACH_PORT_NULL)mach_port_deallocate(mach_task_self(),task);
-    if(result!=0){owner->fd=stage;}
+    if (task != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), task);
+    if (result != 0) { owner->fd = stage; }
+    return result;
+}
+
+int xp3_verify_socket_owner(int protocol,const char *source,int sport,const char *destination,int dport,int32_t pid,int32_t fd,uint64_t socket_object,uint64_t socket_generation,uint64_t budget_ns,uint32_t principal_uid,int root_authorized,XP2Owner *owner) {
+    return xp3_verify_socket_owner_cached(protocol, source, sport, destination, dport, pid, fd, socket_object, socket_generation, budget_ns, principal_uid, root_authorized, 0, 0, 0, NULL, owner);
+}
+
+int xp3_verify_pid_socket_owner(
+    int protocol, const char *source, int sport,
+    const char *destination, int dport,
+    int32_t candidate_pid, uint64_t budget_ns,
+    uint32_t principal_uid, int root_authorized,
+    uint64_t cached_start_sec, uint64_t cached_start_usec, uint32_t cached_pidversion,
+    int *out_path_cache_hit, XP2Owner *owner
+) {
+    if (out_path_cache_hit) *out_path_cache_hit = 0;
+    if (!owner || candidate_pid <= 0) return EINVAL;
+    memset(owner, 0, sizeof(*owner));
+    tideway_socket_query query = {0};
+    int perr = parse_socket_query(protocol, source, sport, destination, dport, budget_ns, principal_uid, root_authorized, &query);
+    if (perr != 0) return perr;
+    uid_t current = query.principal_uid;
+    if (!current || (geteuid() == 0 ? !query.root_authorized : (getuid() != geteuid() || current != geteuid()))) return EPERM;
+    uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    if (!start) return EIO;
+    uint64_t deadline = start + (query.budget_ns ? query.budget_ns : SCAN_NS);
+
+    int stage = 2;
+    struct proc_bsdinfo bsd = {0};
+    errno = 0;
+    int bsd_bytes = proc_pidinfo(candidate_pid, PROC_PIDTBSDINFO, 1, &bsd, sizeof(bsd));
+    if (bsd_bytes != sizeof(bsd)) {
+        owner->fd = stage;
+        return (bsd_bytes == 0 || transient_proc_err(errno)) ? ENOENT : (errno ? errno : EIO);
+    }
+    if (bsd.pbi_pid != (uint32_t)candidate_pid || bsd.pbi_uid != current || bsd.pbi_status == SZOMB) {
+        owner->fd = stage;
+        return ENOENT;
+    }
+
+    stage = 3;
+    int fds_cap = 256;
+    struct proc_fdinfo *fds = malloc((size_t)fds_cap * sizeof(*fds));
+    if (!fds) {
+        owner->fd = stage;
+        return ENOMEM;
+    }
+    task_name_t task = MACH_PORT_NULL;
+    int result = ENOENT;
+
+    errno = 0;
+    int bytes = proc_pidinfo(candidate_pid, PROC_PIDLISTFDS, 0, fds, fds_cap * (int)sizeof(*fds));
+    if (bytes <= 0) {
+        result = ((bytes == 0 && (!errno || transient_proc_err(errno))) || (bytes < 0 && transient_proc_err(errno))) ? ENOENT : (errno ? errno : EIO);
+        goto done;
+    }
+    while (bytes >= fds_cap * (int)sizeof(*fds)) {
+        if (fds_cap >= MAX_PID_FDS + 1 || expired(deadline)) {
+            result = expired(deadline) ? ETIMEDOUT : EOVERFLOW;
+            goto done;
+        }
+        int needed = proc_pidinfo(candidate_pid, PROC_PIDLISTFDS, 0, NULL, 0);
+        int next_cap = fds_cap * 2;
+        if (needed > 0) {
+            int est = needed / (int)sizeof(*fds) + 64;
+            if (est > next_cap) next_cap = est;
+        }
+        if (next_cap > MAX_PID_FDS + 1) next_cap = MAX_PID_FDS + 1;
+        if (next_cap <= fds_cap) {
+            result = EOVERFLOW;
+            goto done;
+        }
+        struct proc_fdinfo *grown = realloc(fds, (size_t)next_cap * sizeof(*fds));
+        if (!grown) {
+            result = ENOMEM;
+            goto done;
+        }
+        fds = grown;
+        fds_cap = next_cap;
+        errno = 0;
+        bytes = proc_pidinfo(candidate_pid, PROC_PIDLISTFDS, 0, fds, fds_cap * (int)sizeof(*fds));
+        if (bytes <= 0) {
+            result = ((bytes == 0 && (!errno || transient_proc_err(errno))) || (bytes < 0 && transient_proc_err(errno))) ? ENOENT : (errno ? errno : EIO);
+            goto done;
+        }
+    }
+    if (bytes % (int)sizeof(*fds)) {
+        result = EIO;
+        goto done;
+    }
+
+    int count = bytes / (int)sizeof(*fds);
+    for (int f = 0; f < count; f++) {
+        if (expired(deadline)) {
+            result = ETIMEDOUT;
+            goto done;
+        }
+        if (fds[f].proc_fdtype != PROX_FDTYPE_SOCKET) continue;
+        stage = 4;
+        struct socket_fdinfo info = {0};
+        errno = 0;
+        int fd_bytes = proc_pidfdinfo(candidate_pid, fds[f].proc_fd, PROC_PIDFDSOCKETINFO, &info, sizeof(info));
+        if (fd_bytes != sizeof(info)) {
+            if (fd_bytes == 0 || transient_fd_err(errno)) { errno = 0; continue; }
+            result = errno ? errno : EIO;
+            goto done;
+        }
+        const struct in_sockinfo *matched = match(&info.psi, &query);
+        if (!matched || !info.psi.soi_so || !matched->insi_gencnt) continue;
+
+        int32_t matched_fd = fds[f].proc_fd;
+        uint64_t matched_so = info.psi.soi_so;
+        uint64_t matched_gen = matched->insi_gencnt;
+
+        stage = 5;
+        audit_token_t first = {{0}};
+        if (task_name_for_pid(mach_task_self(), candidate_pid, &task) != KERN_SUCCESS || !token(task, candidate_pid, current, &first)) {
+            result = EPERM;
+            goto done;
+        }
+        stage = 6;
+        struct socket_fdinfo check = {0};
+        errno = 0;
+        if (proc_pidfdinfo(candidate_pid, matched_fd, PROC_PIDFDSOCKETINFO, &check, sizeof(check)) != sizeof(check)) {
+            result = errno ? errno : ESTALE;
+            goto done;
+        }
+        const struct in_sockinfo *again = match(&check.psi, &query);
+        if (!again || check.psi.soi_so != matched_so || again->insi_gencnt != matched_gen) {
+            result = ESTALE;
+            goto done;
+        }
+        stage = 7;
+        result = finalize_verified_owner(
+            task, candidate_pid, matched_fd, matched_so, matched_gen, current, deadline, &first,
+            cached_start_sec, cached_start_usec, cached_pidversion, out_path_cache_hit, owner
+        );
+        goto done;
+    }
+
+ done:
+    if (task != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), task);
+    free(fds);
+    if (result != 0) { owner->fd = stage; }
     return result;
 }
 
 // Private direct-Go adapter. This does not authenticate a process or expand root permissions.
 int xp3_connection_owner(int protocol,const char *source,int sport,const char *destination,int dport,uint64_t budget_ns,uint32_t principal_uid,int root_authorized,XP2Owner *owner) {
     if(!owner)return EINVAL;
-    memset(owner,0,sizeof(*owner)); xiliu_socket_query query={0};
+    memset(owner,0,sizeof(*owner)); tideway_socket_query query={0};
     int perr=parse_socket_query(protocol,source,sport,destination,dport,budget_ns,principal_uid,root_authorized,&query);
     if(perr!=0)return perr;
     int result=find_owner(&query,owner);return result==1?0:(result<0?-result:ENOENT);

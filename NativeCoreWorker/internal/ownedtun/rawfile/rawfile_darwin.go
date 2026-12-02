@@ -12,7 +12,7 @@ import (
  "unsafe"
 
  "golang.org/x/sys/unix"
- "local.xiliu/nativeworker/internal/ownedtun/stopfd"
+ "local.tideway/nativeworker/internal/ownedtun/stopfd"
 )
 
 // Borrower must poison its original descriptor if the callback returns EBADF.
@@ -104,90 +104,192 @@ type Receipt struct {
  CloseCalls int
  FirstError,CloseError error
 }
+const pollerWakeIdent uint64 = 1
+
 // kq never escapes this owner. There is no claim that fstat of a kqueue gives
 // a unique kernel object. Original allocation + exclusive borrow/close barrier
 // is its authority; any EBADF permanently revokes it without a fresh lookup.
 type Poller struct {
- mu sync.Mutex
- kq int
- stop *stopfd.StopFD
- stopHint,targetHint uint64
- direction int16
- receipt Receipt
+	mu                   sync.RWMutex
+	kq                   int
+	stop                 *stopfd.StopFD
+	stopHint, targetHint uint64
+	direction            int16
+	receipt              Receipt
 }
-func NewPoller(stop *stopfd.StopFD,owner Borrower,write bool)(*Poller,error){
- p:=&Poller{kq:-1,stop:stop,direction:unix.EVFILT_READ}
- if write{p.direction=unix.EVFILT_WRITE}
- if stop==nil || owner==nil{return p,errors.New("pollerOriginalOwnerMissing")}
- syscall.ForkLock.RLock()
- kq,err:=unix.Kqueue()
- if err==nil {
-  p.kq=kq;p.receipt.Acquired=true
-  flags,e:=unix.FcntlInt(uintptr(kq),unix.F_GETFD,0);err=e
-  if err==nil{_,err=unix.FcntlInt(uintptr(kq),unix.F_SETFD,flags|unix.FD_CLOEXEC)}
- }
- syscall.ForkLock.RUnlock()
- if err!=nil{p.record(err);return p,err}
- err=stop.WithReadDescriptor(func(stopFD int)error{return owner.WithDescriptor(func(fd int)error{
-  // Registration observes only borrowed original integers. Hints below are
-  // event correlation; subsequent TUN I/O reacquires the real owner's barrier.
-  p.stopHint=uint64(stopFD);p.targetHint=uint64(fd)
-  return p.use(func(kq int)error{
-   events:=[]unix.Kevent_t{{Ident:p.stopHint,Filter:unix.EVFILT_READ,Flags:unix.EV_ADD|unix.EV_ENABLE},
-    {Ident:p.targetHint,Filter:p.direction,Flags:unix.EV_ADD|unix.EV_ENABLE}}
-   _,e:=unix.Kevent(kq,events,nil,nil);return e
-  })
- })})
- if err!=nil{p.record(err)}
- return p,err
+
+func NewPoller(stop *stopfd.StopFD, owner Borrower, write bool) (*Poller, error) {
+	p := &Poller{kq: -1, stop: stop, direction: unix.EVFILT_READ}
+	if write {
+		p.direction = unix.EVFILT_WRITE
+	}
+	if stop == nil || owner == nil {
+		return p, errors.New("pollerOriginalOwnerMissing")
+	}
+	syscall.ForkLock.RLock()
+	kq, err := unix.Kqueue()
+	if err == nil {
+		p.kq = kq
+		p.receipt.Acquired = true
+		flags, e := unix.FcntlInt(uintptr(kq), unix.F_GETFD, 0)
+		err = e
+		if err == nil {
+			_, err = unix.FcntlInt(uintptr(kq), unix.F_SETFD, flags|unix.FD_CLOEXEC)
+		}
+	}
+	syscall.ForkLock.RUnlock()
+	if err != nil {
+		p.record(err)
+		return p, err
+	}
+	err = stop.WithReadDescriptor(func(stopFD int) error {
+		return owner.WithDescriptor(func(fd int) error {
+			// Registration observes only borrowed original integers. Hints below are
+			// event correlation; subsequent TUN I/O reacquires the real owner's barrier.
+			p.stopHint = uint64(stopFD)
+			p.targetHint = uint64(fd)
+			return p.use(func(kq int) error {
+				events := []unix.Kevent_t{
+					{Ident: p.stopHint, Filter: unix.EVFILT_READ, Flags: unix.EV_ADD | unix.EV_ENABLE},
+					{Ident: p.targetHint, Filter: p.direction, Flags: unix.EV_ADD | unix.EV_ENABLE},
+					{Ident: pollerWakeIdent, Filter: unix.EVFILT_USER, Flags: unix.EV_ADD | unix.EV_CLEAR},
+				}
+				_, e := unix.Kevent(kq, events, nil, nil)
+				return e
+			})
+		})
+	})
+	if err != nil {
+		p.record(err)
+	}
+	return p, err
 }
-func (p *Poller) record(err error){p.mu.Lock();defer p.mu.Unlock();p.recordLocked(err)}
-func (p *Poller) recordLocked(err error){
- if err==nil{return};if p.receipt.FirstError==nil{p.receipt.FirstError=err}
- if errors.Is(err,unix.EBADF){p.receipt.Unknown=true}
+
+func (p *Poller) record(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.recordLocked(err)
 }
-func (p *Poller) use(body func(int)error)error{
- p.mu.Lock();defer p.mu.Unlock()
- if !p.receipt.Acquired || p.receipt.CloseAttempted || p.receipt.Unknown{return errors.Join(errors.New("pollerRetiredOrUnknown"),p.receipt.FirstError,p.receipt.CloseError)}
- err:=body(p.kq)
- if errors.Is(err,unix.EBADF){p.recordLocked(err)}
- return err
+
+func (p *Poller) recordLocked(err error) {
+	if err == nil {
+		return
+	}
+	if p.receipt.FirstError == nil {
+		p.receipt.FirstError = err
+	}
+	if errors.Is(err, unix.EBADF) {
+		p.receipt.Unknown = true
+	}
 }
-func (p *Poller) Wait(stopped func()bool)(stop bool,err error){
- if stopped() || p.stop.Stopped(){return true,nil}
- var events [2]unix.Kevent_t
- var count int
- err=p.use(func(kq int)error{
-  // Timeout is only an opportunity to check cancellation, never a join proof.
-  timeout:=unix.Timespec{Nsec:25_000_000}
-  var e error;count,e=unix.Kevent(kq,nil,events[:],&timeout);return e
- })
- if err!=nil{return false,err}
- var eventError error
- var signaled bool
- for i:=0;i<count;i++{
-  event:=events[i]
-  if event.Ident==p.stopHint && event.Filter==unix.EVFILT_READ{
-   signaled=true
-   if event.Flags&unix.EV_ERROR!=0{if event.Data!=0{eventError=errors.Join(eventError,unix.Errno(event.Data))}else{eventError=errors.Join(eventError,unix.EIO)}}
-   if event.Flags&unix.EV_EOF!=0{eventError=errors.Join(eventError,unix.EPIPE)}
-  }
-  if event.Ident==p.targetHint && event.Filter==p.direction {
-   if event.Flags&unix.EV_ERROR!=0{if event.Data!=0{eventError=errors.Join(eventError,unix.Errno(event.Data))}else{eventError=errors.Join(eventError,unix.ECONNRESET)}}
-   if event.Flags&unix.EV_EOF!=0{eventError=errors.Join(eventError,unix.ECONNRESET)}
-  }
- }
- // A simultaneous stop event must not erase a real event error from the
- // same original Kevent call. Zero-event timeout still proves no wake/join.
- return signaled || stopped() || p.stop.Stopped(),eventError
+
+func (p *Poller) use(body func(int) error) error {
+	p.mu.RLock()
+	if !p.receipt.Acquired || p.receipt.CloseAttempted || p.receipt.Unknown {
+		err := errors.Join(errors.New("pollerRetiredOrUnknown"), p.receipt.FirstError, p.receipt.CloseError)
+		p.mu.RUnlock()
+		return err
+	}
+	kq := p.kq
+	err := body(kq)
+	p.mu.RUnlock()
+	if errors.Is(err, unix.EBADF) {
+		p.record(err)
+	}
+	return err
 }
-func (p *Poller) Close()error{
- p.mu.Lock();defer p.mu.Unlock()
- if p.receipt.CloseAttempted || p.receipt.Unknown{return errors.Join(p.receipt.FirstError,p.receipt.CloseError)}
- if !p.receipt.Acquired{return p.receipt.FirstError}
- p.receipt.CloseAttempted=true;p.receipt.CloseCalls=1
- err:=unix.Close(p.kq);p.receipt.CloseError=err;p.receipt.Closed=err==nil
- if err!=nil{p.receipt.Unknown=true;p.recordLocked(err)}
- return errors.Join(p.receipt.FirstError,err)
+
+// Wake triggers the EVFILT_USER event to interrupt a blocked Wait immediately
+// without polling timers or writing to stopFD.
+func (p *Poller) Wake() error {
+	if p == nil {
+		return nil
+	}
+	return p.use(func(kq int) error {
+		trigger := []unix.Kevent_t{{
+			Ident:  pollerWakeIdent,
+			Filter: unix.EVFILT_USER,
+			Fflags: unix.NOTE_TRIGGER,
+		}}
+		_, e := unix.Kevent(kq, trigger, nil, nil)
+		return e
+	})
 }
-func (p *Poller) Receipt()Receipt{p.mu.Lock();defer p.mu.Unlock();return p.receipt}
+
+func (p *Poller) Wait(stopped func() bool) (stop bool, err error) {
+	if stopped() || p.stop.Stopped() {
+		return true, nil
+	}
+	var events [3]unix.Kevent_t
+	var count int
+	err = p.use(func(kq int) error {
+		// Block indefinitely with nil timeout (0 Hz idle wakeup); stopFD
+		// EVFILT_READ and Wake() EVFILT_USER both interrupt Kevent immediately.
+		var e error
+		count, e = unix.Kevent(kq, nil, events[:], nil)
+		return e
+	})
+	if err != nil {
+		return false, err
+	}
+	var eventError error
+	var signaled bool
+	for i := 0; i < count; i++ {
+		event := events[i]
+		if event.Ident == p.stopHint && event.Filter == unix.EVFILT_READ {
+			signaled = true
+			if event.Flags&unix.EV_ERROR != 0 {
+				if event.Data != 0 {
+					eventError = errors.Join(eventError, unix.Errno(event.Data))
+				} else {
+					eventError = errors.Join(eventError, unix.EIO)
+				}
+			}
+			if event.Flags&unix.EV_EOF != 0 {
+				eventError = errors.Join(eventError, unix.EPIPE)
+			}
+		}
+		if event.Ident == p.targetHint && event.Filter == p.direction {
+			if event.Flags&unix.EV_ERROR != 0 {
+				if event.Data != 0 {
+					eventError = errors.Join(eventError, unix.Errno(event.Data))
+				} else {
+					eventError = errors.Join(eventError, unix.ECONNRESET)
+				}
+			}
+			if event.Flags&unix.EV_EOF != 0 {
+				eventError = errors.Join(eventError, unix.ECONNRESET)
+			}
+		}
+	}
+	// A simultaneous stop event must not erase a real event error from the
+	// same original Kevent call.
+	return signaled || stopped() || p.stop.Stopped(), eventError
+}
+
+func (p *Poller) Close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.receipt.CloseAttempted || p.receipt.Unknown {
+		return errors.Join(p.receipt.FirstError, p.receipt.CloseError)
+	}
+	if !p.receipt.Acquired {
+		return p.receipt.FirstError
+	}
+	p.receipt.CloseAttempted = true
+	p.receipt.CloseCalls = 1
+	err := unix.Close(p.kq)
+	p.receipt.CloseError = err
+	p.receipt.Closed = err == nil
+	if err != nil {
+		p.receipt.Unknown = true
+		p.recordLocked(err)
+	}
+	return errors.Join(p.receipt.FirstError, err)
+}
+
+func (p *Poller) Receipt() Receipt {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.receipt
+}

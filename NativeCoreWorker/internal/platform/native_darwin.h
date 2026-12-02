@@ -1,5 +1,5 @@
-#ifndef XILIU_B1B_NATIVE_DARWIN_H
-#define XILIU_B1B_NATIVE_DARWIN_H
+#ifndef TIDEWAY_B1B_NATIVE_DARWIN_H
+#define TIDEWAY_B1B_NATIVE_DARWIN_H
 #include <stdint.h>
 #include <sys/types.h>
 typedef struct {
@@ -37,6 +37,8 @@ int xp3_socket_inventory(uint32_t principal_uid,int root_authorized,uint64_t bud
 int xp3_scan_extra_pids(uint32_t principal_uid,int root_authorized,uint64_t budget_ns,const pid_t *known_pids,int known_count,XP3SocketEntry **out_entries,int *out_count,pid_t **out_all_pids,int *out_all_pid_count,int *out_had_new_pids,int *out_stage);
 void xp3_free_inventory(XP3SocketEntry *entries,pid_t *pids);
 int xp3_verify_socket_owner(int protocol,const char *source,int sport,const char *destination,int dport,int32_t pid,int32_t fd,uint64_t socket_object,uint64_t socket_generation,uint64_t budget_ns,uint32_t principal_uid,int root_authorized,XP2Owner *owner);
+int xp3_verify_socket_owner_cached(int protocol,const char *source,int sport,const char *destination,int dport,int32_t pid,int32_t fd,uint64_t socket_object,uint64_t socket_generation,uint64_t budget_ns,uint32_t principal_uid,int root_authorized,uint64_t cached_start_sec,uint64_t cached_start_usec,uint32_t cached_pidversion,int *out_path_cache_hit,XP2Owner *owner);
+int xp3_verify_pid_socket_owner(int protocol,const char *source,int sport,const char *destination,int dport,int32_t candidate_pid,uint64_t budget_ns,uint32_t principal_uid,int root_authorized,uint64_t cached_start_sec,uint64_t cached_start_usec,uint32_t cached_pidversion,int *out_path_cache_hit,XP2Owner *owner);
 int xp2_user(const char *username, XP2User *user);
 int xp3_notification_submit(const char *payload);
 int xp3_notification_cancel(const char *identifier);

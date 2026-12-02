@@ -243,6 +243,7 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
 			InterfaceMonitor:                      networkManager.InterfaceMonitor(),
 			Logger:                                logger,
 			EXP_MultiPendingPackets:               multiPendingPackets,
+			EXP_SendMsgX:                          multiPendingPackets,
 		},
 		udpTimeout:        udpTimeout,
 		udpMapping:        tun.NATMapping(options.UDPMapping),
@@ -359,6 +360,7 @@ func (t *Inbound) Start(stage adapter.StartStage) error {
 						t.tunOptions.GSO = true
 					} else {
 						t.tunOptions.EXP_MultiPendingPackets = true
+						t.tunOptions.EXP_SendMsgX = true
 					}
 					break
 				}
@@ -369,6 +371,7 @@ func (t *Inbound) Start(stage adapter.StartStage) error {
 						t.tunOptions.GSO = true
 					} else {
 						t.tunOptions.EXP_MultiPendingPackets = true
+						t.tunOptions.EXP_SendMsgX = true
 					}
 					break
 				}

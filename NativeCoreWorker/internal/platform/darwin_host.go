@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -60,9 +61,10 @@ type DarwinHost struct {
 	manager       adapter.NetworkManager
 	wifi          *DarwinStream
 	wifiDone      chan struct{}
-	ownerProofs []SelfOwnerProof
-	backend     DarwinReadBackend
-	effects     *EffectBroker
+	ownerProofs     []SelfOwnerProof
+	ownerLookupMode atomic.Uint32
+	backend         DarwinReadBackend
+	effects         *EffectBroker
 }
 
 func NewDarwinHost(id Identity) *DarwinHost {
@@ -71,6 +73,18 @@ func NewDarwinHost(id Identity) *DarwinHost {
 func newDarwinHost(id Identity, backend DarwinReadBackend) *DarwinHost {
 	return &DarwinHost{id: id, backend: backend, ledger: NewLedger(id), effects: &EffectBroker{Identity: id, raw: rawDarwinConstructor, producers: productionEffects(id, "", nil)}}
 }
+func (h *DarwinHost) SetOwnerLookupMode(mode OwnerLookupMode) {
+	if h == nil {
+		return
+	}
+	h.ownerLookupMode.Store(uint32(mode))
+}
+func (h *DarwinHost) OwnerLookupMode() OwnerLookupMode {
+	if h == nil {
+		return OwnerLookupStrict
+	}
+	return OwnerLookupMode(h.ownerLookupMode.Load())
+}
 func (h *DarwinHost) ResourceLedger() *Ledger { return h.ledger }
 func (h *DarwinHost) BindGate(g *Gate) {
 	h.mu.Lock()
@@ -78,12 +92,38 @@ func (h *DarwinHost) BindGate(g *Gate) {
 	h.effects.markDirty = func(code string) { g.MarkDirty(code); g.CloseAdmission() }
 	h.mu.Unlock()
 }
+
+var (
+	uidNameCacheMu sync.RWMutex
+	uidNameCache   = make(map[uint32]string, 16)
+)
+
 func lookupUIDName(uid uint32) (string, error) {
 	u, e := user.LookupId(strconv.FormatUint(uint64(uid), 10))
 	if e != nil {
 		return "", e
 	}
 	return u.Username, nil
+}
+func lookupUIDNameCached(uid uint32) (string, error) {
+	uidNameCacheMu.RLock()
+	if name, ok := uidNameCache[uid]; ok {
+		uidNameCacheMu.RUnlock()
+		return name, nil
+	}
+	uidNameCacheMu.RUnlock()
+
+	name, err := lookupUIDName(uid)
+	if err != nil {
+		return "", err
+	}
+	uidNameCacheMu.Lock()
+	if len(uidNameCache) >= 128 {
+		clear(uidNameCache)
+	}
+	uidNameCache[uid] = name
+	uidNameCacheMu.Unlock()
+	return name, nil
 }
 func selfUser() (*adapter.PlatformUser, error) {
 	name, e := lookupUIDName(uint32(os.Getuid()))
@@ -359,18 +399,18 @@ func (h *DarwinHost) Handle(ctx context.Context, r Request, in any) (value any, 
 		}
 		return result, nil
 	case CreateDefaultInterfaceMonitor:
-		return NewDarwinStream(h.id, func(ctx context.Context) (Update, error) {
+		return NewEventDrivenDarwinStream(h.id, func(ctx context.Context) (Update, error) {
 			iface, e := h.backend.defaultInterface(ctx)
 			return Update{Interface: iface}, e
-		}), nil
+		}, newPFRouteWakeSource(), 30*time.Second), nil
 	case StartNeighborMonitor:
-		return NewDarwinStream(h.id, func(ctx context.Context) (Update, error) {
+		return NewEventDrivenDarwinStream(h.id, func(ctx context.Context) (Update, error) {
 			if e := ctx.Err(); e != nil {
 				return Update{}, e
 			}
 			values, e := h.backend.neighbors()
 			return Update{Neighbors: values}, e
-		}), nil
+		}, newPFRouteWakeSource(), 30*time.Second), nil
 	case MyInterfaceAddress:
 		all, e := net.Interfaces()
 		if e != nil {
@@ -502,7 +542,7 @@ func (h *DarwinHost) startWIFI(ctx context.Context) error {
 	if facts.WIFI.State != "observed" {
 		return fmt.Errorf("%w:%s", ErrPermission, facts.WIFI.Permission)
 	}
-	stream := NewDarwinStream(h.id, func(ctx context.Context) (Update, error) {
+	stream := NewEventDrivenDarwinStream(h.id, func(ctx context.Context) (Update, error) {
 		facts, e := h.backend.facts()
 		if e != nil {
 			return Update{}, e
@@ -512,7 +552,7 @@ func (h *DarwinHost) startWIFI(ctx context.Context) error {
 		}
 		state := adapter.WIFIState{SSID: *facts.WIFI.SSID, BSSID: *facts.WIFI.BSSID}
 		return Update{WIFI: &state}, ctx.Err()
-	})
+	}, newPFRouteWakeSource(), 15*time.Second)
 	token := NewToken()
 	if e = stream.Bind(h.id, token); e != nil {
 		return e
@@ -581,4 +621,108 @@ func (h *DarwinHost) Close() error {
 	case <-time.After(5 * time.Second):
 		return errors.Join(err, errors.New("DarwinWIFIJoinUnknown"))
 	}
+}
+
+const pfRouteWakeStopIdent uint64 = 1
+
+type pfRouteWakeSource struct {
+	routeFD   int
+	kq        int
+	ch        chan struct{}
+	done      chan struct{}
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func newPFRouteWakeSource() DarwinWakeSource {
+	routeFD, err := unix.Socket(unix.AF_ROUTE, unix.SOCK_RAW, unix.AF_UNSPEC)
+	if err != nil {
+		return nil
+	}
+	unix.CloseOnExec(routeFD)
+	if err := unix.SetNonblock(routeFD, true); err != nil {
+		_ = unix.Close(routeFD)
+		return nil
+	}
+	kq, err := unix.Kqueue()
+	if err != nil {
+		_ = unix.Close(routeFD)
+		return nil
+	}
+	unix.CloseOnExec(kq)
+	reg := []unix.Kevent_t{
+		{Ident: uint64(routeFD), Filter: unix.EVFILT_READ, Flags: unix.EV_ADD | unix.EV_ENABLE},
+		{Ident: pfRouteWakeStopIdent, Filter: unix.EVFILT_USER, Flags: unix.EV_ADD | unix.EV_CLEAR},
+	}
+	if _, err := unix.Kevent(kq, reg, nil, nil); err != nil {
+		_ = unix.Close(kq)
+		_ = unix.Close(routeFD)
+		return nil
+	}
+	src := &pfRouteWakeSource{
+		routeFD: routeFD,
+		kq:      kq,
+		ch:      make(chan struct{}, 1),
+		done:    make(chan struct{}),
+	}
+	go src.loop()
+	return src
+}
+
+func (p *pfRouteWakeSource) C() <-chan struct{} { return p.ch }
+
+func (p *pfRouteWakeSource) loop() {
+	defer close(p.done)
+	defer close(p.ch)
+	var events [2]unix.Kevent_t
+	var scratch [4096]byte
+	for {
+		n, err := unix.Kevent(p.kq, nil, events[:], nil)
+		if err != nil {
+			if errors.Is(err, unix.EINTR) {
+				continue
+			}
+			return
+		}
+		signaled := false
+		for i := 0; i < n; i++ {
+			ev := events[i]
+			if ev.Ident == pfRouteWakeStopIdent && ev.Filter == unix.EVFILT_USER {
+				return
+			}
+			if ev.Ident == uint64(p.routeFD) && ev.Filter == unix.EVFILT_READ {
+				for {
+					rn, rerr := unix.Read(p.routeFD, scratch[:])
+					if rn > 0 {
+						signaled = true
+						continue
+					}
+					if errors.Is(rerr, unix.EINTR) {
+						continue
+					}
+					break
+				}
+			}
+		}
+		if signaled {
+			select {
+			case p.ch <- struct{}{}:
+			default:
+			}
+		}
+	}
+}
+
+func (p *pfRouteWakeSource) Close() error {
+	p.closeOnce.Do(func() {
+		trigger := []unix.Kevent_t{{
+			Ident:  pfRouteWakeStopIdent,
+			Filter: unix.EVFILT_USER,
+			Fflags: unix.NOTE_TRIGGER,
+		}}
+		_, _ = unix.Kevent(p.kq, trigger, nil, nil)
+		<-p.done
+		p.closeErr = errors.Join(unix.Close(p.kq), unix.Close(p.routeFD))
+	})
+	return p.closeErr
 }

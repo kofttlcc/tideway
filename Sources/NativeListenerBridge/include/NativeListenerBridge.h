@@ -1,5 +1,5 @@
-#ifndef XILIU_NATIVE_LISTENER_BRIDGE_H
-#define XILIU_NATIVE_LISTENER_BRIDGE_H
+#ifndef TIDEWAY_NATIVE_LISTENER_BRIDGE_H
+#define TIDEWAY_NATIVE_LISTENER_BRIDGE_H
 #include <stdint.h>
 /* Private target. Caller holds an unreaped owned child and revalidates its
  * existing audit/code execution observation both before and after each call. */

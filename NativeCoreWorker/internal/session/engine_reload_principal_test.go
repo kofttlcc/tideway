@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"local.xiliu/nativeworker/internal/parent"
+	"local.tideway/nativeworker/internal/parent"
 )
 
 func TestEngineReloadRejectsUnauthorizedPrincipal(t *testing.T) {

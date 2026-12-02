@@ -1,33 +1,33 @@
 {
   "schema": 1,
-  "distribution": "sing-box-1.14.2+xiliu.local.1",
+  "distribution": "sing-box-1.14.2+tideway.local.1",
   "baseVersion": "1.14.2",
   "baseCoreCommit": "af6e64c3b69e6132ebaee0e1a3d24e93903f6709",
-  "corePath": "Vendor/xiliu-core-1.14.2/sing-box",
+  "corePath": "Vendor/tideway-core-1.14.2/sing-box",
   "coreSHA256": "83ed6da1a984717afa2fed1a2a0604bb9d1a8d4752cf3c693d37266ded14abc1",
-  "workerPath": "Vendor/xiliu-core-1.14.2/NativeCoreWorker",
+  "workerPath": "Vendor/tideway-core-1.14.2/NativeCoreWorker",
   "workerSHA256": "57baa60d74e11c3cf3f8a97a4f2bdd6ce69d6e0920039dd98c3e202e1da0b178",
-  "buildReceiptPath": "Vendor/xiliu-core-1.14.2/build-receipt.json",
+  "buildReceiptPath": "Vendor/tideway-core-1.14.2/build-receipt.json",
   "buildReceiptSHA256": "16d12c55715bf810cbc58ef5c7b99cbd146642fac8f0acbe0637242b901871fb",
   "assets": {
     "sing-box-LICENSE": {
-      "path": "Vendor/xiliu-core-1.14.2/sing-box-LICENSE",
+      "path": "Vendor/tideway-core-1.14.2/sing-box-LICENSE",
       "sha256": "650d5e3b99a446fb38e820fa87a49562e0c79eab868fff58618ac487a58e554c"
     },
     "sing-LICENSE": {
-      "path": "Vendor/xiliu-core-1.14.2/sing-LICENSE",
+      "path": "Vendor/tideway-core-1.14.2/sing-LICENSE",
       "sha256": "2f02b7486bcfa90d115c71a20437f3906b6fd5bef81c5dc0efd341399e89d0fd"
     },
     "bine-LICENSE": {
-      "path": "Vendor/xiliu-core-1.14.2/bine-LICENSE",
+      "path": "Vendor/tideway-core-1.14.2/bine-LICENSE",
       "sha256": "9808ceffe450ef163ae04ba0d42149c3742a55ddd8da580c2471f23a7f79a405"
     },
     "bbolt-LICENSE": {
-      "path": "Vendor/xiliu-core-1.14.2/bbolt-LICENSE",
+      "path": "Vendor/tideway-core-1.14.2/bbolt-LICENSE",
       "sha256": "c15d721c37e277a11584547de6d618541501f7aa10c4e32a945a4f9ff36cb0f6"
     },
     "NOTICE.txt": {
-      "path": "Vendor/xiliu-core-1.14.2/NOTICE.txt",
+      "path": "Vendor/tideway-core-1.14.2/NOTICE.txt",
       "sha256": "96cb52c6779891e5b0d4861cae123c15f4c176b079f6dc51a539d6ee3c004a25"
     }
   }

@@ -725,7 +725,7 @@ func TestTUNInboundNonFlowOutboundFakeIPGlobalAndDualStackAttribution(t *testing
 			"clash_api": { "default_mode": "Global" }
 		},
 		"services": [
-			{ "type": "api", "tag": "xiliu-api", "listen": "127.0.0.1", "listen_port": %d }
+			{ "type": "api", "tag": "tideway-api", "listen": "127.0.0.1", "listen_port": %d }
 		],
 		"dns": {
 			"servers": [

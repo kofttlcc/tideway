@@ -13,7 +13,7 @@ import (
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-tun"
 	"golang.org/x/sys/unix"
-	"local.xiliu/nativeworker/internal/ownedtun"
+	"local.tideway/nativeworker/internal/ownedtun"
 )
 
 var ErrEffectAuthorization = errors.New("systemEffectAuthorizationRequired")
