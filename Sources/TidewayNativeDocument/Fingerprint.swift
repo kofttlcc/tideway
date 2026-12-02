@@ -35,6 +35,9 @@ struct NativeOperationFingerprint {
         case let .insertElement(parent, token, before):
             feed("insertElement"); feed(parent); feed(token); feed(before.map(String.init) ?? "append")
         case let .removeElement(ref): feed("removeElement"); feed(ref)
+        case let .mutateElements(parent, ids, tokens):
+            feed("mutateElements"); feed(parent); feed(ids.map(String.init).joined(separator: ",")); feed(String(tokens.count))
+            for token in tokens { feed(token) }
         case let .moveElement(ref, position): feed("moveElement"); feed(ref); feed(String(position))
         case let .reorderMembers(parent, ids):
             feed("reorderMembers"); feed(parent); feed(ids.map(String.init).joined(separator: ","))

@@ -73,18 +73,18 @@ package final class NativeCoreProcess: @unchecked Sendable {
             failure |= posix_spawn_file_actions_adddup2(&preparation.actions,incoming[0],STDIN_FILENO)
             failure |= posix_spawn_file_actions_adddup2(&preparation.actions,outgoing[1],STDOUT_FILENO)
             failure |= posix_spawn_file_actions_adddup2(&preparation.actions,outgoing[1],STDERR_FILENO)
-            if #available(macOS 26.0, *) { failure |= posix_spawn_file_actions_addfchdir(&preparation.actions,cwd) }
-            else { failure |= posix_spawn_file_actions_addfchdir_np(&preparation.actions,cwd) }
+            failure |= posix_spawn_file_actions_addfchdir_np(&preparation.actions,cwd)
             for fd in incoming+outgoing where fd>STDERR_FILENO { failure |= posix_spawn_file_actions_addclose(&preparation.actions,fd) }
             failure |= posix_spawn_file_actions_addclose(&preparation.actions,cwd)
             guard failure==0 else { throw NativeRuntimeFailure("resourceUnavailable","spawn file actions") }
             preparation.setPhase("beforeSpawn")
-            var argv=([codePin.binary.path,command,"-c","stdin"]).map{strdup($0)}+[nil]
+            let binaryPath: String = codePin.binary.path
+            var argv=([binaryPath,command,"-c","stdin"]).map{strdup($0)}+[nil]
             var environment=[strdup("PATH=/usr/bin:/bin"),strdup("HOME="+directory.path),nil]
             defer { for pointer in argv+environment { free(pointer) } }
             guard argv.dropLast().allSatisfy({$0 != nil}),environment.dropLast().allSatisfy({$0 != nil}) else { throw NativeRuntimeFailure("resourceUnavailable","spawn argv allocation") }
             _ = Darwin.setpriority(PRIO_DARWIN_PROCESS, 0, 0)
-            let result=posix_spawn(&pid,codePin.binary.path,&preparation.actions,&preparation.attributes,&argv,&environment)
+            let result=posix_spawn(&pid,binaryPath,&preparation.actions,&preparation.attributes,&argv,&environment)
             guard result==0 else { throw NativeRuntimeFailure("coreSpawn","核心啟動失敗 \(result)") }
             if pid > 0 {
                 _ = Darwin.setpriority(PRIO_DARWIN_PROCESS, id_t(pid), 0)

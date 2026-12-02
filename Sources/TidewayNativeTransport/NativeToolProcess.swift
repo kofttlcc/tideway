@@ -32,15 +32,15 @@ package final class NativeToolProcess: @unchecked Sendable {
         code |= posix_spawn_file_actions_adddup2(&actions, incoming[0], STDIN_FILENO)
         code |= posix_spawn_file_actions_adddup2(&actions, outgoing[1], STDOUT_FILENO)
         code |= posix_spawn_file_actions_adddup2(&actions, errors[1], STDERR_FILENO)
-        if #available(macOS 26.0, *) { code |= posix_spawn_file_actions_addfchdir(&actions, cwd) }
-        else { code |= posix_spawn_file_actions_addfchdir_np(&actions, cwd) }
+        code |= posix_spawn_file_actions_addfchdir_np(&actions, cwd)
         for fd in incoming + outgoing + errors where fd > STDERR_FILENO { code |= posix_spawn_file_actions_addclose(&actions, fd) }
         code |= posix_spawn_file_actions_addclose(&actions, cwd)
         guard code == 0 else { closePipes(); throw NativeRuntimeFailure("toolResources", "CLI spawn file actions") }
-        var args = ([pin.binary.path] + argv).map { strdup($0) } + [nil]
+        let binaryPath: String = pin.binary.path
+        var args = ([binaryPath] + argv).map { strdup($0) } + [nil]
         var environment = [strdup("PATH=/usr/bin:/bin"), strdup("HOME=" + directory.path), nil]
         defer { for pointer in args + environment { free(pointer) } }
-        let result = posix_spawn(&pid, pin.binary.path, &actions, &attributes, &args, &environment)
+        let result = posix_spawn(&pid, binaryPath, &actions, &attributes, &args, &environment)
         close(incoming[0]); close(outgoing[1]); close(errors[1])
         guard result == 0 else { close(incoming[1]); close(outgoing[0]); close(errors[0]); throw NativeRuntimeFailure("toolSpawn", "固定 CLI 啟動失敗 \(result)") }
         reaped = false; began = Date().timeIntervalSince1970
