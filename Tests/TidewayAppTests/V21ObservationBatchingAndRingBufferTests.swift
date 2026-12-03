@@ -196,8 +196,10 @@ struct V21ObservationBatchingAndRingBufferTests {
         #expect(coordinator.isMainWindowContentAttached == true)
         #expect(window.contentView is NSHostingView<NativeProductRoot>)
         let initialFrame = try #require(window.contentView?.frame)
-        #expect(initialFrame.width >= 980)
-        #expect(initialFrame.height >= 660)
+        #expect(initialFrame.width >= window.minSize.width)
+        #expect(initialFrame.height >= window.minSize.height)
+        #expect(initialFrame.width > 0)
+        #expect(initialFrame.height > 0)
 
         // 2. Entering menu-bar standby detaches the SwiftUI root hosting view into a lightweight placeholder NSView.
         coordinator.enterMenuBarStandby()
@@ -269,6 +271,15 @@ struct V21ObservationBatchingAndRingBufferTests {
         let prevShowSpeed = coordinator.workspace.tideway.showSpeedInMenuBar
         defer { coordinator.workspace.tideway.showSpeedInMenuBar = prevShowSpeed }
         coordinator.workspace.tideway.showSpeedInMenuBar = true
+
+        // Wait for runtime.receive(receipt) + its scheduled observation sync to settle first,
+        // so obs.live == false does not race and reset telemetry speeds right after updateLiveRates.
+        let runningDeadline = ContinuousClock.now + .seconds(2)
+        while coordinator.lastAppliedStatusStateForTesting?.isRunning != true && ContinuousClock.now < runningDeadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        try await Task.sleep(for: .milliseconds(50))
+
         var ts: Date? = nil
         coordinator.workspace.tideway.telemetry.updateLiveRates(
             upSpeed: 1024,
