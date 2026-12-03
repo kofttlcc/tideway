@@ -184,19 +184,28 @@ struct NativeDataRestoreMapping: Codable, Sendable {
         await modules.refreshReports()
         let canBackfillFindProcess = model.canAutoBackfillDefaultFindProcessAfterReopen
         let canSaveBackfillFindProcess = model.canAutoSaveBackfillAfterReopen
+        let shouldSaveRelocatedWorkDirectory = model.canAutoSaveRelocatedWorkDirectoryAfterReopen
+        var needsAutoSave = shouldSaveRelocatedWorkDirectory
         if canBackfillFindProcess {
             do {
                 if try await TidewayCSTModel.ensureDefaultFindProcessIfMissing(
                     model,
                     preferredDefault: tideway.defaultFindProcessForNewProfiles
                 ) {
-                    if canSaveBackfillFindProcess {
-                        try await save()
+                    if canSaveBackfillFindProcess || shouldSaveRelocatedWorkDirectory {
+                        needsAutoSave = true
                     }
                     tideway.refreshProjection()
                 }
             } catch {
                 record("default find_process backfill skipped: " + NativeProductEnvironment.displayError(error))
+            }
+        }
+        if needsAutoSave {
+            do {
+                try await save()
+            } catch {
+                record("reopen metadata auto-save skipped: " + NativeProductEnvironment.displayError(error))
             }
         }
         record("native saved document reopened: "+descriptor.id.uuidString)

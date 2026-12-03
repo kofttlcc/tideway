@@ -3,7 +3,9 @@ import CryptoKit
 import Darwin
 import Foundation
 import Testing
+import TidewayNativeDocument
 import TidewayTestSupport
+import TidewayTUNCore
 @testable import TidewayApp
 
 @Suite("Legacy Xiliu -> Tideway Non-Destructive User Migration Tests")
@@ -243,5 +245,71 @@ struct LegacyXiliuMigrationTests {
         )
         let decryptedLegacy = try NativeDataBackup.decryptBytes(legacyArchive, password: password, purpose: .document)
         #expect(decryptedLegacy == plaintext)
+    }
+
+    @Test("Reopening migrated XiliuNativeEditor profile under TidewayNativeEditor auto-relocates workDirectory without ENOENT")
+    @MainActor
+    func relocatesDocumentWorkDirectoryAfterLegacyFolderRenameWithoutENOENT() async throws {
+        let dir = try APFSCoWTestSupport.makeIsolatedTempDir(suite: "migration", label: "work-relocate")
+        defer { APFSCoWTestSupport.removeTreeForce(dir) }
+
+        let appSupport = dir.appendingPathComponent("Application Support", isDirectory: true)
+        let launchAgents = dir.appendingPathComponent("LaunchAgents", isDirectory: true)
+        try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: launchAgents, withIntermediateDirectories: true)
+
+        let legacyRoot = appSupport.appendingPathComponent("XiliuNativeEditor", isDirectory: true)
+        let targetRoot = appSupport.appendingPathComponent("TidewayNativeEditor", isDirectory: true)
+
+        // 1. Create and commit a document under the legacy XiliuNativeEditor data root so metadata.workDirectory
+        //    records .../XiliuNativeEditor/documents/<UUID>/work.
+        let legacyWorkspace = NativeAppWorkspace(dataRoot: legacyRoot)
+        await legacyWorkspace.start()
+        try await legacyWorkspace.save()
+        let originalWorkDir = try #require(legacyWorkspace.editor.metadata?.workDirectory)
+        #expect(originalWorkDir.contains("/XiliuNativeEditor/documents/"))
+        legacyWorkspace.tideway.watchdog.stopForTermination()
+        await legacyWorkspace.cancelActiveWorkForClose()
+
+        // 2. Run atomic brand migration (XiliuNativeEditor -> TidewayNativeEditor).
+        let suiteName = "local.tideway.test.migration.relocate.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let migrationResult = LegacyXiliuMigration.migrateIfNeeded(
+            appSupportDirectory: appSupport,
+            launchAgentsDirectory: launchAgents,
+            defaults: defaults,
+            legacyDefaults: nil,
+            runLaunchctl: false
+        )
+        #expect(migrationResult.migratedDataRoot == true)
+        #expect(!FileManager.default.fileExists(atPath: originalWorkDir))
+
+        // 3. Reopen under TidewayNativeEditor; workDirectory must auto-relocate and auto-save cleanly.
+        let migratedWorkspace = NativeAppWorkspace(dataRoot: targetRoot)
+        defer { migratedWorkspace.tideway.watchdog.stopForTermination() }
+        await migratedWorkspace.start()
+
+        #expect(migratedWorkspace.failure == nil)
+        #expect(migratedWorkspace.hasUnsavedState == false)
+        let relocatedWorkDir = try #require(migratedWorkspace.editor.metadata?.workDirectory)
+        #expect(relocatedWorkDir.contains("/TidewayNativeEditor/documents/"))
+        #expect(!relocatedWorkDir.contains("/XiliuNativeEditor/"))
+        #expect(FileManager.default.fileExists(atPath: relocatedWorkDir))
+
+        // 4. Both overlay workDirectory traversal and runtime NativeFiles.directory must succeed with zero ENOENT.
+        let selection = try NativeWorkDirectorySelection(explicitURL: URL(fileURLWithPath: relocatedWorkDir))
+        #expect(selection.record.path == relocatedWorkDir)
+        let pin = try NativeFiles.directory(URL(fileURLWithPath: relocatedWorkDir))
+        #expect(pin.path == relocatedWorkDir)
+
+        // 5. Pure TUN preparation path must not fail with config read/write errno=2 (ENOENT).
+        _ = await migratedWorkspace.tideway.ensurePureTUNConfigurationAndStart()
+        let banner = migratedWorkspace.tideway.bannerMessage ?? ""
+        #expect(!banner.contains("設定檔讀寫失敗"))
+        #expect(!banner.contains("errno=2"))
+
+        await migratedWorkspace.cancelActiveWorkForClose()
     }
 }

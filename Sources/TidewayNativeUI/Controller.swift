@@ -319,6 +319,13 @@ package enum NativeUIFailure: Error, Sendable { case noDocument, noSelection, in
             && snapshot.revision.savedRevision > 0
             && snapshot.source.digest == snapshot.savedSource.digest
     }
+    package private(set) var didRelocateWorkDirectoryOnReopen = false
+    package var canAutoSaveRelocatedWorkDirectoryAfterReopen: Bool {
+        guard didRelocateWorkDirectoryOnReopen,
+              canAutoBackfillDefaultFindProcessAfterReopen,
+              let view = storeView else { return false }
+        return view.workIssue == nil && view.work?.digest == snapshot?.savedSource.digest
+    }
     package var canAutoSaveBackfillAfterReopen: Bool {
         guard canAutoBackfillDefaultFindProcessAfterReopen, let view = storeView else { return false }
         if !hasUnsavedWorkspaceState { return true }
@@ -361,7 +368,7 @@ package enum NativeUIFailure: Error, Sendable { case noDocument, noSelection, in
         metadata?.assets = [.init(id: originalID, label: "原始來源", suppliedBytes: bytes)]
         metadata?.productData = .init(sources: [.init(order: 0, origin: sourceOrigin,
             workDirectory: workDirectory.path, snapshotID: originalID, bytes: bytes)])
-        dataWorkDirectorySelection=nil;pendingHistoryRestore=nil;pendingAssetSnapshot=nil;dataHistory=[];dataHistoryTotal=0;dataHistoryPreview=nil;dataAssetPreview=nil
+        dataWorkDirectorySelection=nil;didRelocateWorkDirectoryOnReopen=false;pendingHistoryRestore=nil;pendingAssetSnapshot=nil;dataHistory=[];dataHistoryTotal=0;dataHistoryPreview=nil;dataAssetPreview=nil
         receipt = nil; pendingPreview = nil; workspaceRoot = workspace
         selectedID = snap.document.map { $0.nodes[$0.rootIndex].id }; error = nil
         record("load native source copy: \(bytes.count) bytes; sensitivity not inferred from a digest")
@@ -374,7 +381,8 @@ package enum NativeUIFailure: Error, Sendable { case noDocument, noSelection, in
         let originalRevision=snapshot?.revision;let originalPreviewEpoch=previewEpoch
         let st = try NativeWorkspaceStore(root: workspace); let view = try await st.open(cancellation: cancellation)
         guard let committed = view.committed else { throw NativeUIFailure.noDocument }
-        let draft = committed.metadata.draft
+        var draft = committed.metadata.draft
+        let relocatedWorkSelection = draft.relocateMissingWorkspaceWorkDirectory(workspace: workspace)
         let materialized = try await st.historicalVersion(committed.id, expectedBasis: view.basis, cancellation: cancellation)
         let e = JSONEncoder(); e.outputFormatting = [.sortedKeys,.withoutEscapingSlashes]
         let newSession = NativeDocumentSession(source: committed.source, documentID: draft.documentID,
@@ -389,7 +397,8 @@ package enum NativeUIFailure: Error, Sendable { case noDocument, noSelection, in
         documentEpoch &+= 1
         store = st; storeView = view; session = newSession; snapshot = snap; metadata = draft
         providedAssets=materialized.suppliedAssets
-        dataWorkDirectorySelection=draft.productData?.workDirectorySelection.flatMap{try? NativeWorkDirectorySelection.retainedSelection($0)}
+        didRelocateWorkDirectoryOnReopen = (relocatedWorkSelection != nil)
+        dataWorkDirectorySelection = relocatedWorkSelection ?? draft.productData?.workDirectorySelection.flatMap{try? NativeWorkDirectorySelection.retainedSelection($0)}
         pendingHistoryRestore=nil;pendingAssetSnapshot=nil;dataHistory=[];dataHistoryTotal=0;dataHistoryPreview=nil;dataAssetPreview=nil
         selectedID = snap.document.map { $0.nodes[$0.rootIndex].id }; pendingPreview = nil; receipt = nil; error = nil
         workspaceRoot = workspace
@@ -505,7 +514,10 @@ package enum NativeUIFailure: Error, Sendable { case noDocument, noSelection, in
         if let beforePublish{await beforePublish()}
         guard epoch==documentEpoch else{throw NativeUIFailure.stale}
         receipt=r;storeView=r.currentView
-        if r.currentlyComplete {let incoming=try await session.acknowledgeSave(r);try publish(incoming,owner:epoch)}
+        if r.currentlyComplete {
+            didRelocateWorkDirectoryOnReopen = false
+            let incoming=try await session.acknowledgeSave(r);try publish(incoming,owner:epoch)
+        }
         // Acknowledgement advances the saved basis and retains a later draft.
         metadata=m; record("save \(r.receipt.status.rawValue); saved is not applied")
     }

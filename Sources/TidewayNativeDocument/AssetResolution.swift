@@ -330,3 +330,116 @@ func assetNormalizedPath(_ value: String) throws -> String {
     }
     return "/" + parts.joined(separator: "/")
 }
+
+extension NativeAssetReferenceRecord {
+    package func relocated(from oldWorkDirectory: String, to newSelection: NativeWorkDirectoryRecord) -> NativeAssetReferenceRecord {
+        guard selectedBase?.path == oldWorkDirectory else { return self }
+        let remappedResolvedPath: String?
+        if let resolvedPath, resolvedPath.hasPrefix(oldWorkDirectory + "/") {
+            remappedResolvedPath = newSelection.path + String(resolvedPath.dropFirst(oldWorkDirectory.count))
+        } else if resolvedPath == oldWorkDirectory {
+            remappedResolvedPath = newSelection.path
+        } else {
+            remappedResolvedPath = resolvedPath
+        }
+        return NativeAssetReferenceRecord(
+            id: id,
+            documentID: documentID,
+            draftGeneration: draftGeneration,
+            nodeID: nodeID,
+            sourceDigest: sourceDigest,
+            valueDigest: valueDigest,
+            pointer: pointer,
+            originalLexeme: originalLexeme,
+            role: role,
+            sensitivity: sensitivity,
+            mutability: mutability,
+            selectedBase: newSelection,
+            resolvedPath: remappedResolvedPath,
+            state: state,
+            fileIdentity: fileIdentity,
+            snapshotDigest: snapshotDigest,
+            directory: directory,
+            crossBasisConsent: crossBasisConsent
+        )
+    }
+}
+
+extension NativeMetadataDraft {
+    /// Relocates a missing app-managed document `work` directory when its parent data root
+    /// was renamed or moved (e.g., brand migration or isolated store clone) while leaving
+    /// unrelated user-chosen external work directories untouched.
+    @discardableResult
+    package mutating func relocateMissingWorkspaceWorkDirectory(workspace: URL) -> NativeWorkDirectorySelection? {
+        let oldWorkPath = workDirectory
+        guard !oldWorkPath.isEmpty else { return nil }
+        var existingStat = stat()
+        if lstat(oldWorkPath, &existingStat) == 0 {
+            return nil
+        }
+        guard errno == ENOENT else { return nil }
+
+        let localWorkRaw = workspace.appendingPathComponent("work", isDirectory: true)
+        let localWorkURL: URL
+        if let real = realpath(localWorkRaw.path, nil) {
+            defer { free(real) }
+            localWorkURL = URL(fileURLWithPath: String(cString: real), isDirectory: true)
+        } else {
+            localWorkURL = localWorkRaw.standardizedFileURL
+        }
+        guard let localSelection = try? NativeWorkDirectorySelection(explicitURL: localWorkURL) else {
+            return nil
+        }
+
+        let oldURL = URL(fileURLWithPath: oldWorkPath, isDirectory: true).standardizedFileURL
+        let matchesWorkspaceSuffix = oldWorkPath.hasSuffix("/\(workspace.lastPathComponent)/work")
+        let isManagedDocumentWorkDir = oldURL.lastPathComponent == "work"
+            && UUID(uuidString: oldURL.deletingLastPathComponent().lastPathComponent) != nil
+        let matchesInode = productData?.workDirectorySelection?.identity.sameObject(localSelection.record.identity) == true
+            || documentContext?.workDirectorySelection?.identity.sameObject(localSelection.record.identity) == true
+        guard matchesWorkspaceSuffix || isManagedDocumentWorkDir || matchesInode else {
+            return nil
+        }
+
+        let newSelection = localSelection.record
+        workDirectory = newSelection.path
+
+        if var context = productData {
+            if context.workDirectorySelection != nil {
+                context.workDirectorySelection = newSelection
+            }
+            context.assetReferences = context.assetReferences.map {
+                $0.relocated(from: oldWorkPath, to: newSelection)
+            }
+            if context.overlayResources != nil {
+                context.overlayResources = nil
+                context.overlayState?.confirmation = nil
+            }
+            if let outputs = context.coreOutputs,
+               outputs.contains(where: { $0.workDirectory.path == oldWorkPath }) {
+                context.coreOutputs = nil
+            }
+            productData = context
+        }
+
+        if let ctx = documentContext {
+            let remappedSelection = ctx.workDirectorySelection?.path == oldWorkPath ? newSelection : ctx.workDirectorySelection
+            let remappedAssets = ctx.assetReferences.map { $0.relocated(from: oldWorkPath, to: newSelection) }
+            if remappedSelection != ctx.workDirectorySelection || remappedAssets != ctx.assetReferences {
+                documentContext = NativeDocumentContext(
+                    adapterVersion: ctx.adapterVersion,
+                    sourceArchives: ctx.sourceArchives,
+                    provenanceDigest: ctx.provenanceDigest,
+                    provenanceFile: ctx.provenanceFile,
+                    legacy: ctx.legacy,
+                    workDirectorySelection: remappedSelection,
+                    assetReferences: remappedAssets,
+                    overlays: ctx.overlays,
+                    candidateVectorDigest: ctx.candidateVectorDigest
+                )
+            }
+        }
+
+        return localSelection
+    }
+}
