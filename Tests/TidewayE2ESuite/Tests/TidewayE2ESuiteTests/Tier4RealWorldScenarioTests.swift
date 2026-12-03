@@ -213,7 +213,7 @@ struct Tier4RealWorldScenarioTests {
         let dir = try E2EEnvironment.makeTempDir(label: "t4-03")
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let sinkSlow = try LoopbackHTTPServer { _ in MockHTTPResponse(status: 200, body: Data(repeating: 0x58, count: 2048), delayMs: 700) }
+        let sinkSlow = try LoopbackHTTPServer { _ in MockHTTPResponse(status: 200, body: Data(repeating: 0x58, count: 2048), delayMs: 900) }
         defer { sinkSlow.stop() }
 
         let pWild = try E2EConfigFactory.makeProbeBinaryCopy(named: "probe_t4_alpha", in: dir)
@@ -251,8 +251,8 @@ struct Tier4RealWorldScenarioTests {
             try SingBoxRunner.waitForLoopback(port: apiPort)
 
             let tasks = [pWild, pExact, pBundle].map { bin in
-                Task.detached {
-                    try ProcessRunner.run(
+                Task {
+                    try await ProcessRunner.runAsync(
                         executable: bin.path,
                         arguments: ["--silent", "--noproxy", "", "--proxy", "http://127.0.0.1:\(mixedPort)", "http://127.0.0.1:\(sinkSlow.port)/s\(sessionIdx)"],
                         timeout: 5.0
@@ -260,12 +260,15 @@ struct Tier4RealWorldScenarioTests {
                 }
             }
             var capturedSnap: E2EClashConnectionsSnapshot?
-            let pollDeadline = Date().addingTimeInterval(1.5)
+            let pollDeadline = Date().addingTimeInterval(3.0)
             while Date() < pollDeadline {
                 let current = try await SingBoxRunner.clashConnections(port: clashPort)
                 capturedSnap = current
                 totals.ingest(sessionID: "s\(sessionIdx)", connections: current.connections)
-                if current.connections.count >= 3 { break }
+                let seenAll = ["probe_t4_alpha", "exact_t4_cli", "DemoT4"].allSatisfy { name in
+                    totals.byProcess.keys.contains { $0.contains(name) }
+                }
+                if seenAll && totals.totalUp + totals.totalDown > 0 { break }
                 try await Task.sleep(for: .milliseconds(40))
             }
             let snap = try #require(capturedSnap)
@@ -430,11 +433,11 @@ struct Tier4RealWorldScenarioTests {
         let now = Date()
         let store = try TidewayTrafficStatsStore(dataRoot: statsDir, flushDebounceInterval: 0, now: now)
 
-        let t1 = Task.detached {
-            try ProcessRunner.run(executable: app1.path, arguments: ["--silent", "--noproxy", "", "--proxy", "http://127.0.0.1:\(mixedPort)", "http://127.0.0.1:\(targetA.port)/a"], timeout: 5.0)
+        let t1 = Task {
+            try await ProcessRunner.runAsync(executable: app1.path, arguments: ["--silent", "--noproxy", "", "--proxy", "http://127.0.0.1:\(mixedPort)", "http://127.0.0.1:\(targetA.port)/a"], timeout: 5.0)
         }
-        let t2 = Task.detached {
-            try ProcessRunner.run(executable: app2.path, arguments: ["--silent", "--noproxy", "", "--proxy", "http://127.0.0.1:\(mixedPort)", "http://127.0.0.1:\(targetB.port)/b"], timeout: 5.0)
+        let t2 = Task {
+            try await ProcessRunner.runAsync(executable: app2.path, arguments: ["--silent", "--noproxy", "", "--proxy", "http://127.0.0.1:\(mixedPort)", "http://127.0.0.1:\(targetB.port)/b"], timeout: 5.0)
         }
         var totals = E2EDimensionTotals()
         let pollDeadline = Date().addingTimeInterval(2.0)

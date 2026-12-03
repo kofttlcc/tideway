@@ -25,6 +25,35 @@ private final class DataAccumulator: @unchecked Sendable {
 }
 
 public enum ProcessRunner {
+    private static let asyncQueue = DispatchQueue(label: "tideway.e2e.process-runner", attributes: .concurrent)
+
+    public static func runAsync(
+        executable: String,
+        arguments: [String] = [],
+        stdin: Data? = nil,
+        environment: [String: String]? = nil,
+        cwd: URL? = nil,
+        timeout: TimeInterval = 15.0
+    ) async throws -> ProcessResult {
+        try await withCheckedThrowingContinuation { continuation in
+            asyncQueue.async {
+                do {
+                    let result = try run(
+                        executable: executable,
+                        arguments: arguments,
+                        stdin: stdin,
+                        environment: environment,
+                        cwd: cwd,
+                        timeout: timeout
+                    )
+                    continuation.resume(returning: result)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
     public static func run(
         executable: String,
         arguments: [String] = [],

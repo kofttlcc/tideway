@@ -801,11 +801,11 @@ struct Tier3CrossFeatureTests {
         let now = Date()
         let store = try TidewayTrafficStatsStore(dataRoot: statsDir, flushDebounceInterval: 0, now: now)
 
-        let t1 = Task.detached {
-            try ProcessRunner.run(executable: p1.path, arguments: ["--silent", "--noproxy", "", "--proxy", "http://127.0.0.1:\(mixedPort)", "http://127.0.0.1:\(slowTarget.port)/1"], timeout: 5.0)
+        let t1 = Task {
+            try await ProcessRunner.runAsync(executable: p1.path, arguments: ["--silent", "--noproxy", "", "--proxy", "http://127.0.0.1:\(mixedPort)", "http://127.0.0.1:\(slowTarget.port)/1"], timeout: 5.0)
         }
-        let t2 = Task.detached {
-            try ProcessRunner.run(executable: p2.path, arguments: ["--silent", "--noproxy", "", "--proxy", "http://127.0.0.1:\(mixedPort)", "http://127.0.0.1:\(slowTarget.port)/2"], timeout: 5.0)
+        let t2 = Task {
+            try await ProcessRunner.runAsync(executable: p2.path, arguments: ["--silent", "--noproxy", "", "--proxy", "http://127.0.0.1:\(mixedPort)", "http://127.0.0.1:\(slowTarget.port)/2"], timeout: 5.0)
         }
         var totals = E2EDimensionTotals()
         let pollDeadline = Date().addingTimeInterval(1.5)
