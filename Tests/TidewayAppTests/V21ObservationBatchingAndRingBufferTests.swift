@@ -1,5 +1,7 @@
+import AppKit
 import Combine
 import Foundation
+import SwiftUI
 import Testing
 import TidewayTestSupport
 @testable import TidewayApp
@@ -170,5 +172,134 @@ struct V21ObservationBatchingAndRingBufferTests {
         #expect(blocked == true)
         #expect(NativeAppObservation.isRecoverableChannelDisconnect("grpc16") == false)
         #expect(NativeAppObservation.isRecoverableChannelDisconnect("apiDisconnected") == true)
+    }
+
+    @Test("Cold launch attaches NSHostingView<NativeProductRoot>, standby detaches cleanly, and reopen re-attaches without blank window")
+    @MainActor
+    func mainWindowAttachesRootHostingViewAcrossLaunchStandbyAndReopen() async throws {
+        let app = NSApplication.shared
+        _ = app.setActivationPolicy(.prohibited)
+
+        let dir = try APFSCoWTestSupport.makeIsolatedTempDir(suite: "v21-ui", label: "window-attach")
+        defer { APFSCoWTestSupport.removeTreeForce(dir) }
+
+        // 1. Cold interactive launch must attach NSHostingView<NativeProductRoot> despite NSWindow's default non-nil NSView.
+        let coordinator = NativeProductCoordinator(dataRoot: dir, launchedByAgent: false)
+        coordinator.prepareMainWindow(presentWindow: false)
+        defer {
+            coordinator.window?.close()
+            coordinator.workspace.tideway.watchdog.stopForTermination()
+        }
+
+        let window = try #require(coordinator.window)
+        #expect(coordinator.isInMenuBarStandbyForTesting == false)
+        #expect(coordinator.isMainWindowContentAttached == true)
+        #expect(window.contentView is NSHostingView<NativeProductRoot>)
+        let initialFrame = try #require(window.contentView?.frame)
+        #expect(initialFrame.width >= 980)
+        #expect(initialFrame.height >= 660)
+
+        // 2. Entering menu-bar standby detaches the SwiftUI root hosting view into a lightweight placeholder NSView.
+        coordinator.enterMenuBarStandby()
+        #expect(coordinator.isInMenuBarStandbyForTesting == true)
+        #expect(coordinator.isMainWindowContentAttached == false)
+        #expect(!(window.contentView is NSHostingView<NativeProductRoot>))
+        #expect(window.contentView != nil)
+
+        // 3. Exiting standby re-attaches a fresh NSHostingView<NativeProductRoot> cleanly.
+        coordinator.exitMenuBarStandby()
+        #expect(coordinator.isInMenuBarStandbyForTesting == false)
+        #expect(coordinator.isMainWindowContentAttached == true)
+        #expect(window.contentView is NSHostingView<NativeProductRoot>)
+
+        await coordinator.workspace.cancelActiveWorkForClose()
+
+        // 4. LaunchAgent silent launch starts in standby and attaches NSHostingView<NativeProductRoot> on first reopen.
+        let agentDir = try APFSCoWTestSupport.makeIsolatedTempDir(suite: "v21-ui", label: "agent-standby")
+        defer { APFSCoWTestSupport.removeTreeForce(agentDir) }
+        let agentCoordinator = NativeProductCoordinator(dataRoot: agentDir, launchedByAgent: true)
+        agentCoordinator.prepareMainWindow(presentWindow: false)
+        defer {
+            agentCoordinator.window?.close()
+            agentCoordinator.workspace.tideway.watchdog.stopForTermination()
+        }
+        let agentWindow = try #require(agentCoordinator.window)
+        #expect(agentCoordinator.isInMenuBarStandbyForTesting == true)
+        #expect(agentCoordinator.isMainWindowContentAttached == false)
+        #expect(!(agentWindow.contentView is NSHostingView<NativeProductRoot>))
+
+        agentCoordinator.exitMenuBarStandby()
+        #expect(agentCoordinator.isInMenuBarStandbyForTesting == false)
+        #expect(agentCoordinator.isMainWindowContentAttached == true)
+        #expect(agentWindow.contentView is NSHostingView<NativeProductRoot>)
+
+        await agentCoordinator.workspace.cancelActiveWorkForClose()
+    }
+
+    @Test("Status item Combine updates read committed post-didSet @Published values without willSet lag")
+    @MainActor
+    func statusItemUpdatesReflectCommittedPublishedValues() async throws {
+        let dir = try APFSCoWTestSupport.makeIsolatedTempDir(suite: "v21-ui", label: "status-item")
+        defer { APFSCoWTestSupport.removeTreeForce(dir) }
+
+        let coordinator = NativeProductCoordinator(dataRoot: dir, launchedByAgent: false)
+        defer { coordinator.workspace.tideway.watchdog.stopForTermination() }
+        coordinator.bindStatusItemUpdates()
+
+        var receipt = NativeRuntimeReceipt(sessionID: UUID(), operationID: UUID(), stage: "effective")
+        let worker = NativeProcessReceipt(
+            pid: 54321,
+            instanceID: UUID(),
+            executableSHA256: String(repeating: "a", count: 64),
+            cdhash: String(repeating: "b", count: 40),
+            startedAt: 1_700_000_000,
+            bootID: "boot-status",
+            inputLength: 64,
+            inputSHA256: String(repeating: "c", count: 64),
+            cwd: NativeDirectoryPin(path: "/tmp", device: 1, inode: 1),
+            exitStatus: nil,
+            reaped: false,
+            alive: true,
+            ready: true
+        )
+        receipt.worker = worker
+        receipt.currentWorker = worker
+        coordinator.workspace.runtime.receive(receipt)
+
+        let prevShowSpeed = coordinator.workspace.tideway.showSpeedInMenuBar
+        defer { coordinator.workspace.tideway.showSpeedInMenuBar = prevShowSpeed }
+        coordinator.workspace.tideway.showSpeedInMenuBar = true
+        var ts: Date? = nil
+        coordinator.workspace.tideway.telemetry.updateLiveRates(
+            upSpeed: 1024,
+            downSpeed: 4096,
+            memoryBytes: 0,
+            activeConnectionCount: 1,
+            sampleDate: nil,
+            lastTimestamp: &ts
+        )
+
+        let speedDeadline = ContinuousClock.now + .seconds(2)
+        while coordinator.lastAppliedStatusStateForTesting?.downSpeed != 4096 && ContinuousClock.now < speedDeadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        let runningState = try #require(coordinator.lastAppliedStatusStateForTesting)
+        #expect(runningState.isRunning == true)
+        #expect(runningState.showSpeed == true)
+        #expect(runningState.upSpeed == 1024)
+        #expect(runningState.downSpeed == 4096)
+
+        coordinator.workspace.tideway.showSpeedInMenuBar = false
+        let hideDeadline = ContinuousClock.now + .seconds(2)
+        while coordinator.lastAppliedStatusStateForTesting?.showSpeed != false && ContinuousClock.now < hideDeadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        let hiddenState = try #require(coordinator.lastAppliedStatusStateForTesting)
+        #expect(hiddenState.isRunning == true)
+        #expect(hiddenState.showSpeed == false)
+        #expect(hiddenState.upSpeed == 0)
+        #expect(hiddenState.downSpeed == 0)
+
+        await coordinator.workspace.cancelActiveWorkForClose()
     }
 }

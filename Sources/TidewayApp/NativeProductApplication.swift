@@ -61,7 +61,7 @@ enum TidewayAboutInfo {
     private var statusItem: NSStatusItem?
     private let statusMenu = NSMenu(title: "汐流狀態列")
     private lazy var statusPanelMenu = NativeScriptPanelMenu(adapter: workspace.scripts.panelAdapter)
-    private struct StatusItemTitleState: Equatable {
+    struct StatusItemTitleState: Equatable {
         let isRunning: Bool
         let showSpeed: Bool
         let upSpeed: UInt64
@@ -74,7 +74,22 @@ enum TidewayAboutInfo {
     private var powerOffObserver: NSObjectProtocol?
     private var lastRenderedStatusText: String?
     private var lastRenderedStatusUsedSpeedFont: Bool?
+    private var lastAppliedStatusState: StatusItemTitleState?
+    private var statusItemUpdateScheduled: Bool = false
+    private var mainWindowHostingView: NSHostingView<NativeProductRoot>?
     private var isInMenuBarStandby: Bool = false
+
+    var isMainWindowContentAttached: Bool {
+        mainWindowHostingView != nil && window?.contentView === mainWindowHostingView
+    }
+
+    var isInMenuBarStandbyForTesting: Bool {
+        isInMenuBarStandby
+    }
+
+    var lastAppliedStatusStateForTesting: StatusItemTitleState? {
+        lastAppliedStatusState
+    }
 
     init(dataRoot: URL, launchedByAgent: Bool = false) {
         self.workspace = NativeAppWorkspace(dataRoot: dataRoot)
@@ -88,15 +103,28 @@ enum TidewayAboutInfo {
         installMenus()
         installStatusItem()
         bindStatusItemUpdates()
+        prepareMainWindow(presentWindow: true)
+        let startedByAgent = launchedByAgent
+        Task {
+            await workspace.start()
+            _ = workspace.tideway.networkAwareness
+            await workspace.tideway.prewarmStartupReadiness()
+            await workspace.tideway.watchdog.handleAppDidFinishLaunching(launchedByAgent: startedByAgent)
+            await workspace.tideway.ensureObservationConnectedIfNeeded()
+        }
+    }
+
+    func prepareMainWindow(presentWindow: Bool) {
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 900)
         let contentSize = NSSize(width: min(1220, max(1, screen.width - 24)), height: min(840, max(1, screen.height - 48)))
-        window = NSWindow(contentRect: NSRect(origin: .zero, size: contentSize), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "汐流"
-        window.minSize = NSSize(width: min(980, contentSize.width), height: min(660, contentSize.height))
-        window.isReleasedWhenClosed = false
-        window.delegate = self
-        window.setFrameOrigin(NSPoint(x: screen.midX - window.frame.width / 2, y: screen.midY - window.frame.height / 2))
-        workspace.window = window
+        let createdWindow = NSWindow(contentRect: NSRect(origin: .zero, size: contentSize), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        createdWindow.title = "汐流"
+        createdWindow.minSize = NSSize(width: min(980, contentSize.width), height: min(660, contentSize.height))
+        createdWindow.isReleasedWhenClosed = false
+        createdWindow.delegate = self
+        createdWindow.setFrameOrigin(NSPoint(x: screen.midX - createdWindow.frame.width / 2, y: screen.midY - createdWindow.frame.height / 2))
+        window = createdWindow
+        workspace.window = createdWindow
         if launchedByAgent {
             isInMenuBarStandby = true
             let keepStatus = workspace.tideway.showSpeedInMenuBar
@@ -106,16 +134,10 @@ enum TidewayAboutInfo {
             }
         } else {
             attachMainWindowContentIfNeeded()
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-        }
-        let startedByAgent = launchedByAgent
-        Task {
-            await workspace.start()
-            _ = workspace.tideway.networkAwareness
-            await workspace.tideway.prewarmStartupReadiness()
-            await workspace.tideway.watchdog.handleAppDidFinishLaunching(launchedByAgent: startedByAgent)
-            await workspace.tideway.ensureObservationConnectedIfNeeded()
+            if presentWindow {
+                createdWindow.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+            }
         }
     }
 
@@ -241,7 +263,7 @@ enum TidewayAboutInfo {
         )
     }
 
-    private func bindStatusItemUpdates() {
+    func bindStatusItemUpdates() {
         let tideway = workspace.tideway
         let telemetry = tideway.telemetry
         let runtime = workspace.runtime
@@ -253,13 +275,8 @@ enum TidewayAboutInfo {
             tideway.watchdog.$phase.map { _ in () }.eraseToAnyPublisher(),
             runtime.$receipt.map { _ in () }.eraseToAnyPublisher()
         ])
-        .map { [weak self] _ in
-            self?.currentStatusItemState()
-        }
-        .removeDuplicates()
-        .sink { [weak self] state in
-            guard let self, let state else { return }
-            self.applyStatusItemTitle(state)
+        .sink { [weak self] _ in
+            self?.scheduleStatusItemTitleUpdate()
         }
         .store(in: &cancellables)
 
@@ -276,8 +293,26 @@ enum TidewayAboutInfo {
             .store(in: &cancellables)
     }
 
+    private func scheduleStatusItemTitleUpdate() {
+        guard !statusItemUpdateScheduled else { return }
+        statusItemUpdateScheduled = true
+        // @Published emits on willSet (before the new property value is committed).
+        // Coalescing onto the next MainActor turn guarantees currentStatusItemState()
+        // reads the committed values and collapses multi-property bursts into one redraw.
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.statusItemUpdateScheduled = false
+            let state = self.currentStatusItemState()
+            guard state != self.lastAppliedStatusState else { return }
+            self.lastAppliedStatusState = state
+            self.applyStatusItemTitle(state)
+        }
+    }
+
     private func updateStatusItemTitle() {
-        applyStatusItemTitle(currentStatusItemState())
+        let state = currentStatusItemState()
+        lastAppliedStatusState = state
+        applyStatusItemTitle(state)
     }
 
     private func applyStatusItemTitle(_ state: StatusItemTitleState) {
@@ -512,18 +547,28 @@ enum TidewayAboutInfo {
         statusMenu.addItem(quitItem)
     }
 
-    private func attachMainWindowContentIfNeeded() {
-        guard window != nil, window.contentView == nil else { return }
+    func attachMainWindowContentIfNeeded() {
+        guard let window else { return }
+        if let existing = mainWindowHostingView, window.contentView === existing {
+            return
+        }
         let hosting = NSHostingView(rootView: NativeProductRoot(workspace: workspace))
         hosting.sizingOptions = []
+        hosting.frame = NSRect(origin: .zero, size: window.contentRect(forFrameRect: window.frame).size)
+        hosting.autoresizingMask = [.width, .height]
         window.contentView = hosting
+        mainWindowHostingView = hosting
     }
 
-    private func enterMenuBarStandby() {
+    func enterMenuBarStandby() {
         isInMenuBarStandby = true
         workspace.tideway.flushTrafficStats()
-        window.orderOut(nil)
-        window.contentView = nil
+        if let window {
+            window.orderOut(nil)
+            mainWindowHostingView = nil
+            let contentSize = window.contentRect(forFrameRect: window.frame).size
+            window.contentView = NSView(frame: NSRect(origin: .zero, size: contentSize))
+        }
         let keepStatus = workspace.tideway.showSpeedInMenuBar
         Task { @MainActor [weak self] in
             guard let self, self.isInMenuBarStandby else { return }
@@ -531,7 +576,7 @@ enum TidewayAboutInfo {
         }
     }
 
-    private func exitMenuBarStandby() {
+    func exitMenuBarStandby() {
         let wasStandby = isInMenuBarStandby
         isInMenuBarStandby = false
         attachMainWindowContentIfNeeded()
@@ -546,6 +591,10 @@ enum TidewayAboutInfo {
     @objc func openMainWindow() {
         exitMenuBarStandby()
         workspace.resumeWindow()
+        guard let window else { return }
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -735,7 +784,7 @@ enum TidewayAboutInfo {
                     await self.workspace.runtime.observation.close()
                     _ = await self.workspace.logbook.flushAndJoin()
                     self.authorizedWindowClose = true
-                    self.window.close()
+                    self.window?.close()
                     self.authorizedWindowClose = false
                 }
             }
@@ -811,7 +860,12 @@ enum TidewayAboutInfo {
             self.workspace.logbook.lifecycle(.windowReopen)
             self.exitMenuBarStandby()
             self.workspace.resumeWindow()
-            self.window.makeKeyAndOrderFront(nil)
+            if let window = self.window {
+                if window.isMiniaturized {
+                    window.deminiaturize(nil)
+                }
+                window.makeKeyAndOrderFront(nil)
+            }
         }
         return true
     }

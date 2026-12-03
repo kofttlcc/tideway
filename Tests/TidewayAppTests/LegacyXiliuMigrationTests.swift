@@ -123,11 +123,48 @@ struct LegacyXiliuMigrationTests {
             appSupportDirectory: dir,
             launchAgentsDirectory: dir,
             defaults: defaults,
+            legacyDefaults: nil,
             runLaunchctl: false
         )
         #expect(res.migratedUserDefaultsCount == 1)
         #expect(defaults.integer(forKey: "tideway.nodeConnectivity.timeoutSeconds") == 12)
         #expect(defaults.bool(forKey: "tideway.nodeConnectivity.sortNodesByLatency") == false)
+    }
+
+    @Test("Migrates cross-domain legacy Xiliu UserDefaults including showSpeedInMenuBar without overwriting existing Tideway keys")
+    func migratesCrossDomainLegacyUserDefaultsIncludingMenuBarSpeed() throws {
+        let dir = try APFSCoWTestSupport.makeIsolatedTempDir(suite: "migration", label: "cross-domain-defaults")
+        defer { APFSCoWTestSupport.removeTreeForce(dir) }
+
+        let legacySuiteName = "local.tideway.test.legacy-domain.\(UUID().uuidString)"
+        let targetSuiteName = "local.tideway.test.target-domain.\(UUID().uuidString)"
+        let legacyDefaults = try #require(UserDefaults(suiteName: legacySuiteName))
+        let targetDefaults = try #require(UserDefaults(suiteName: targetSuiteName))
+        defer {
+            legacyDefaults.removePersistentDomain(forName: legacySuiteName)
+            targetDefaults.removePersistentDomain(forName: targetSuiteName)
+        }
+
+        legacyDefaults.set("https://cp.cloudflare.com/generate_204", forKey: "xiliu.tideway.nodeConnectivity.testURL")
+        legacyDefaults.set(9, forKey: "xiliu.tideway.nodeConnectivity.timeoutSeconds")
+        legacyDefaults.set(true, forKey: "xiliu.tideway.nodeConnectivity.sortNodesByLatency")
+        legacyDefaults.set(false, forKey: "tideway.showSpeedInMenuBar")
+
+        // Pre-populate one target key to verify existing Tideway values are preserved
+        targetDefaults.set(false, forKey: "tideway.nodeConnectivity.sortNodesByLatency")
+
+        let res = LegacyXiliuMigration.migrateIfNeeded(
+            appSupportDirectory: dir,
+            launchAgentsDirectory: dir,
+            defaults: targetDefaults,
+            legacyDefaults: legacyDefaults,
+            runLaunchctl: false
+        )
+        #expect(res.migratedUserDefaultsCount == 3)
+        #expect(targetDefaults.string(forKey: "tideway.nodeConnectivity.testURL") == "https://cp.cloudflare.com/generate_204")
+        #expect(targetDefaults.integer(forKey: "tideway.nodeConnectivity.timeoutSeconds") == 9)
+        #expect(targetDefaults.bool(forKey: "tideway.nodeConnectivity.sortNodesByLatency") == false)
+        #expect(targetDefaults.object(forKey: "tideway.showSpeedInMenuBar") as? Bool == false)
     }
 
     @Test("Removes legacy per-user autostart LaunchAgent plist cleanly in isolated mode")

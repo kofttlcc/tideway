@@ -10,6 +10,7 @@ import Foundation
 typealias LegacyBrandMigration = LegacyXiliuMigration
 
 enum LegacyXiliuMigration {
+    static let legacyAppBundleIdentifier = "local.xiliu.app.native.development"
     static let legacyDataRootName = "XiliuNativeEditor"
     static let legacyAutostartLabel = "local.xiliu.app.autostart"
     static let legacyToolResultExtension = ".xiliu-result"
@@ -21,6 +22,7 @@ enum LegacyXiliuMigration {
         ("xiliu.tideway.nodeConnectivity.testURL", "tideway.nodeConnectivity.testURL"),
         ("xiliu.tideway.nodeConnectivity.timeoutSeconds", "tideway.nodeConnectivity.timeoutSeconds"),
         ("xiliu.tideway.nodeConnectivity.sortNodesByLatency", "tideway.nodeConnectivity.sortNodesByLatency"),
+        ("tideway.showSpeedInMenuBar", "tideway.showSpeedInMenuBar"),
     ]
 
     struct Result: Equatable, Sendable {
@@ -36,6 +38,7 @@ enum LegacyXiliuMigration {
         launchAgentsDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/LaunchAgents", isDirectory: true),
         defaults: UserDefaults = .standard,
+        legacyDefaults: UserDefaults? = UserDefaults(suiteName: LegacyXiliuMigration.legacyAppBundleIdentifier),
         runLaunchctl: Bool = true
     ) -> Result {
         var result = Result()
@@ -58,11 +61,16 @@ enum LegacyXiliuMigration {
             }
         }
 
-        // 2. Migrate legacy UserDefaults keys only if new key is unset.
+        // 2. Migrate legacy UserDefaults keys from the legacy Xiliu bundle domain
+        //    (with same-suite fallback for renamed keys) only if the target key is unset.
         for (oldKey, newKey) in legacyUserDefaultsKeyMap {
-            if defaults.object(forKey: newKey) == nil, let oldValue = defaults.object(forKey: oldKey) {
-                defaults.set(oldValue, forKey: newKey)
-                result.migratedUserDefaultsCount += 1
+            if defaults.object(forKey: newKey) == nil {
+                let oldValue = legacyDefaults?.object(forKey: oldKey)
+                    ?? (oldKey != newKey ? defaults.object(forKey: oldKey) : nil)
+                if let oldValue {
+                    defaults.set(oldValue, forKey: newKey)
+                    result.migratedUserDefaultsCount += 1
+                }
             }
         }
 
@@ -74,8 +82,8 @@ enum LegacyXiliuMigration {
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
                 proc.arguments = ["bootout", "gui/\(getuid())/\(legacyAutostartLabel)"]
-                proc.standardOutput = Pipe()
-                proc.standardError = Pipe()
+                proc.standardOutput = FileHandle.nullDevice
+                proc.standardError = FileHandle.nullDevice
                 try? proc.run()
                 proc.waitUntilExit()
             }
