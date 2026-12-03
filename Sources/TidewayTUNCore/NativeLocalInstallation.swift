@@ -138,13 +138,13 @@ package enum NativeLocalInstallation {
             definition.components.values.first { $0.path == rel }
         }
 
-        private func verifyCtimeOnlyDirectoryDrift(
+        private func verifyDirectoryTimestampDrift(
             path: String,
             url: URL,
             current: Identity,
             expected: Identity
         ) throws {
-            guard current.matchesImmutableContent(as: expected),
+            guard current.matchesImmutableDirectoryMetadata(as: expected),
                   let rel = relativePath(for: path),
                   let expectedMode = definition.directories[rel],
                   current.mode & 0o777 == expectedMode else {
@@ -159,11 +159,32 @@ package enum NativeLocalInstallation {
             } catch {
                 throw NativeRuntimeFailure("localInventoryUnknown", "安裝內容未能列出：" + rel)
             }
+            let prefix = rel + "/"
+            var expectedChildren = Set<String>()
+            for key in definition.files.keys where key.hasPrefix(prefix) {
+                let rest = key.dropFirst(prefix.count)
+                if !rest.isEmpty && !rest.contains("/") {
+                    expectedChildren.insert(String(rest))
+                }
+            }
+            for key in definition.directories.keys where key.hasPrefix(prefix) {
+                let rest = key.dropFirst(prefix.count)
+                if !rest.isEmpty && !rest.contains("/") {
+                    expectedChildren.insert(String(rest))
+                }
+            }
+            var actualChildren = Set<String>()
             for child in children {
-                let childRel = rel + "/" + child.lastPathComponent
-                guard definition.files[childRel] != nil || definition.directories[childRel] != nil else {
+                let name = child.lastPathComponent
+                let childRel = prefix + name
+                guard expectedChildren.contains(name) else {
                     throw NativeRuntimeFailure("localUnlistedFile", "已安裝 App 出現未核定項目：" + childRel)
                 }
+                actualChildren.insert(name)
+            }
+            guard actualChildren == expectedChildren else {
+                let missing = expectedChildren.subtracting(actualChildren).sorted().joined(separator: ",")
+                throw NativeRuntimeFailure("localInstallationChanged", "已安裝目錄缺少固定項目（\(rel): missing=\(missing)）；保留接管責任，禁止替代核心")
             }
         }
 
@@ -303,7 +324,7 @@ package enum NativeLocalInstallation {
                     let fd = try ensureValidatedDirectory(path)
                     let current = try Identity(fd, directory: true)
                     if current != identity {
-                        try verifyCtimeOnlyDirectoryDrift(path: path, url: url, current: current, expected: identity)
+                        try verifyDirectoryTimestampDrift(path: path, url: url, current: current, expected: identity)
                         refreshedIdentities[path] = current
                     }
                 } else {
@@ -398,6 +419,22 @@ package enum NativeLocalInstallation {
                 && bytes == other.bytes
                 && mtime == other.mtime
                 && mtimeNS == other.mtimeNS
+        }
+
+        /// Returns true iff a directory's structural stat fields match (`device`, `inode`, `owner`,
+        /// `group`, `mode`, `links`, `bytes`), isolating pure timestamp updates such as macOS
+        /// `installd` `PKTouchBundleStep` (`utimes` on `.app` bundles after `postinstall`).
+        /// Always gated by `validate(fd)`/`validateACL` and full bidirectional child-inventory checks.
+        package func matchesImmutableDirectoryMetadata(as other: Identity) -> Bool {
+            directory
+                && other.directory
+                && device == other.device
+                && inode == other.inode
+                && owner == other.owner
+                && group == other.group
+                && mode == other.mode
+                && links == other.links
+                && bytes == other.bytes
         }
 
         package func diffSummary(against expected: Identity) -> String {

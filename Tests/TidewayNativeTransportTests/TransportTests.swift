@@ -688,6 +688,27 @@ struct NativeTransportTests {
 
         let after = try NativeLocalInstallation.Identity(fd1, directory: false)
         #expect(after.matchesImmutableContent(as: before))
+
+        // Verify directory utimes (e.g. macOS installd PKTouchBundleStep) passes
+        // matchesImmutableDirectoryMetadata while structural mutations fail closed.
+        let bundleDir = dir.appendingPathComponent("Probe.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundleDir, withIntermediateDirectories: true)
+        let dirFD = open(bundleDir.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        #expect(dirFD >= 0)
+        defer { if dirFD >= 0 { close(dirFD) } }
+        let dirBefore = try NativeLocalInstallation.Identity(dirFD, directory: true)
+        var times = [timeval(tv_sec: 1_796_315_591, tv_usec: 164_996), timeval(tv_sec: 1_796_315_591, tv_usec: 164_996)]
+        #expect(utimes(bundleDir.path, &times) == 0)
+        let dirAfterTouch = try NativeLocalInstallation.Identity(dirFD, directory: true)
+        #expect(dirAfterTouch != dirBefore)
+        #expect(!dirAfterTouch.matchesImmutableContent(as: dirBefore))
+        #expect(dirAfterTouch.matchesImmutableDirectoryMetadata(as: dirBefore))
+        // Regular files must NEVER match matchesImmutableDirectoryMetadata.
+        #expect(!base.matchesImmutableDirectoryMetadata(as: base))
+        // Adding a child entry mutates directory links/bytes and must fail closed.
+        try FileManager.default.createDirectory(at: bundleDir.appendingPathComponent("InjectedDir", isDirectory: true), withIntermediateDirectories: true)
+        let dirAfterInject = try NativeLocalInstallation.Identity(dirFD, directory: true)
+        #expect(!dirAfterInject.matchesImmutableDirectoryMetadata(as: dirBefore))
     }
 
     @Test("NativeTUNInterface allows preallocated fd=-1 upgrade on matching name/index/unit while rejecting real FD or socket mutations")
