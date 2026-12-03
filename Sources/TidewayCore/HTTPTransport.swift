@@ -39,6 +39,11 @@ public final class HTTPTransportSession:@unchecked Sendable {
     deinit {xc_cancel_free(token)}
 }
 public enum HTTPTransport {
+    private static let curlQueue = DispatchQueue(
+        label: "local.tideway.http-transport.curl",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
     private static let preSendCurlCodes:Set<Int32> = [
         1, 2, 3, 4, 5, 6, 7, 27, 35, 43, 45, 53, 54, 58, 59, 60, 66, 77, 83, 90, 91, 97, 98
     ]
@@ -57,27 +62,35 @@ public enum HTTPTransport {
         }
         let fields=lines.sorted().joined(separator:"\n"),payload=body ?? Data()
         guard fields.utf8.count<=65536,payload.count<=16*1024*1024 else {throw TidewayError.invalid("HTTP request limit")}
-        return try await Task.detached {
-            var response=payload.withUnsafeBytes {pointer in
-                xc_http(url.absoluteString,method,fields,pointer.baseAddress,pointer.count,Int32(session.endpoint?.port ?? 0),session.endpoint?.username ?? "",session.endpoint?.password ?? "",Int(session.timeout*1000),session.redirects ? 1:0,session.cookies ? 1:0,limit,session.token)
-            }
-            defer {xc_response_free(&response)}
-            guard response.code==0 else {
-                if Self.preSendCurlCodes.contains(response.code) || response.sent_size == 0 {
-                    throw HTTPTransportError.notSent(code: response.code)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                curlQueue.async {
+                    var response=payload.withUnsafeBytes {pointer in
+                        xc_http(url.absoluteString,method,fields,pointer.baseAddress,pointer.count,Int32(session.endpoint?.port ?? 0),session.endpoint?.username ?? "",session.endpoint?.password ?? "",Int(session.timeout*1000),session.redirects ? 1:0,session.cookies ? 1:0,limit,session.token)
+                    }
+                    defer {xc_response_free(&response)}
+                    guard response.code==0 else {
+                        if Self.preSendCurlCodes.contains(response.code) || response.sent_size == 0 {
+                            continuation.resume(throwing: HTTPTransportError.notSent(code: response.code))
+                        } else {
+                            continuation.resume(throwing: HTTPTransportError.uncertain(code: response.code, requestSize: Int(max(response.sent_size, response.request_size))))
+                        }
+                        return
+                    }
+                    let bytes=response.body.map {Data(bytes:$0,count:response.body_length)} ?? Data()
+                    let raw=response.headers.map {String(decoding:UnsafeBufferPointer(start:UnsafeRawPointer($0).assumingMemoryBound(to:UInt8.self),count:response.headers_length),as:UTF8.self)} ?? ""
+                    var parsed=[String:String]()
+                    for line in raw.components(separatedBy:"\r\n") {
+                        if line.hasPrefix("HTTP/") {parsed=[:];continue}
+                        guard let colon=line.firstIndex(of:":") else {continue}
+                        let key=String(line[..<colon]),value=String(line[line.index(after:colon)...]).trimmingCharacters(in:.whitespaces)
+                        parsed[key]=value
+                    }
+                    continuation.resume(returning: HTTPResult(status:Int(response.status),headers:parsed,data:bytes))
                 }
-                throw HTTPTransportError.uncertain(code: response.code, requestSize: Int(max(response.sent_size, response.request_size)))
             }
-            let bytes=response.body.map {Data(bytes:$0,count:response.body_length)} ?? Data()
-            let raw=response.headers.map {String(decoding:UnsafeBufferPointer(start:UnsafeRawPointer($0).assumingMemoryBound(to:UInt8.self),count:response.headers_length),as:UTF8.self)} ?? ""
-            var parsed=[String:String]()
-            for line in raw.components(separatedBy:"\r\n") {
-                if line.hasPrefix("HTTP/") {parsed=[:];continue}
-                guard let colon=line.firstIndex(of:":") else {continue}
-                let key=String(line[..<colon]),value=String(line[line.index(after:colon)...]).trimmingCharacters(in:.whitespaces)
-                parsed[key]=value
-            }
-            return HTTPResult(status:Int(response.status),headers:parsed,data:bytes)
-        }.value
+        } onCancel: {
+            session.invalidateAndCancel()
+        }
     }
 }

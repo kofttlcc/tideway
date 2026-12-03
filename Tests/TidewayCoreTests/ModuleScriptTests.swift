@@ -97,7 +97,7 @@ private final class LoopbackConnectProxyServer: @unchecked Sendable {
                 if errno == EINTR { continue }
                 break
             }
-            DispatchQueue.global().async { [handler] in
+            Thread.detachNewThread { [handler] in
                 Self.handleClient(client, handler: handler)
             }
         }
