@@ -470,6 +470,33 @@ struct NativeTUNSleepAndHealthTests {
         #expect(link.hasActiveLeaseActivityForTesting == false)
     }
 
+    @Test("NativeTUNLink classifies pre-mutation XPC disconnect as tunHelperUnavailable while preserving tunOutcomeUnknown on explicit cancel")
+    func testNativeTUNLinkPreMutationXPCDisconnectClassification() async {
+        let disconnectedLink = NativeTUNLink.makeForActivityTesting()
+        disconnectedLink.abortConnection(reason: .xpcDisconnected)
+        var disconnectedCode: String?
+        do {
+            _ = try await disconnectedLink.call("hello", timeout: 1)
+        } catch let err as NativeRuntimeFailure {
+            disconnectedCode = err.code
+        } catch {
+            disconnectedCode = "other"
+        }
+        #expect(disconnectedCode == "tunHelperUnavailable")
+
+        let cancelledLink = NativeTUNLink.makeForActivityTesting()
+        cancelledLink.abortConnection(reason: .explicitCancel)
+        var cancelledCode: String?
+        do {
+            _ = try await cancelledLink.call("hello", timeout: 1)
+        } catch let err as NativeRuntimeFailure {
+            cancelledCode = err.code
+        } catch {
+            cancelledCode = "other"
+        }
+        #expect(cancelledCode == "tunOutcomeUnknown")
+    }
+
     @Test("P0-2 NativeFileStatFingerprint tracks uid/gid/mode/nlink/aclDigest and NativeCodePin skips re-hash when unchanged")
     func testStatFingerprintModeAndCodePinSkipRehash() throws {
         let dir = try SleepHealthFixtures.makeTempRoot("stat-fingerprint")

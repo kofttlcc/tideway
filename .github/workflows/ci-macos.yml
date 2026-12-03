@@ -27,6 +27,7 @@ on:
         type: choice
         options:
           - full
+          - package-only
           - go-only
 
 concurrency:
@@ -134,7 +135,7 @@ jobs:
 
   swift-unit-and-e2e-tests:
     name: Swift Unit & E2E Suites (macOS Apple Silicon)
-    if: (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, '[run-macos]')) && inputs.run_mode != 'go-only'
+    if: (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, '[run-macos]')) && inputs.run_mode != 'go-only' && inputs.run_mode != 'package-only'
     needs: go-core-build-and-test
     runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     timeout-minutes: 35
@@ -204,7 +205,12 @@ jobs:
 
   package-release-installer:
     name: Build & Package macOS ARM64 Installer (.pkg)
-    if: (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, '[run-macos]')) && inputs.run_mode != 'go-only'
+    if: >-
+      always()
+      && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, '[run-macos]'))
+      && inputs.run_mode != 'go-only'
+      && needs.go-core-build-and-test.result == 'success'
+      && (needs.swift-unit-and-e2e-tests.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.run_mode == 'package-only' && needs.swift-unit-and-e2e-tests.result == 'skipped'))
     needs: [go-core-build-and-test, swift-unit-and-e2e-tests]
     permissions:
       contents: write
@@ -245,17 +251,129 @@ jobs:
                  "$BIN_DIR/NativeTUNHelper" \
                  "$BIN_DIR/ScriptWorker"
 
+      - name: Import Apple Development certificate into ephemeral Keychain (if configured)
+        env:
+          CERT_B64: ${{ secrets.TIDEWAY_CERT_P12_BASE64 }}
+          CERT_PASS: ${{ secrets.TIDEWAY_CERT_P12_PASSWORD }}
+          EXPECTED_TEAM_SECRET: ${{ secrets.TIDEWAY_DEVELOPMENT_TEAM }}
+        run: |
+          umask 022
+          if [ -z "${CERT_B64:-}" ]; then
+            echo "TIDEWAY_SIGNING_MODE=ad-hoc" >> "$GITHUB_ENV"
+            echo "Notice: TIDEWAY_CERT_P12_BASE64 secret not set yet; falling back to ad-hoc packaging."
+            exit 0
+          fi
+
+          KEYCHAIN_PATH="$RUNNER_TEMP/tideway-ci-signing.keychain-db"
+          P12_PATH="$RUNNER_TEMP/signing-cert.p12"
+          KC_PASS=$(openssl rand -hex 24)
+          echo "::add-mask::$KC_PASS"
+          echo "TIDEWAY_CI_KEYCHAIN=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+
+          rm -f "$KEYCHAIN_PATH" "$P12_PATH"
+          P12_OUT="$P12_PATH" python3 - <<'PY'
+          import base64, os, pathlib
+          raw = os.environ["CERT_B64"]
+          cleaned = "".join(raw.split())
+          pathlib.Path(os.environ["P12_OUT"]).write_bytes(base64.b64decode(cleaned))
+          PY
+          chmod 600 "$P12_PATH"
+
+          security create-keychain -p "$KC_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KC_PASS" "$KEYCHAIN_PATH"
+
+          security import "$P12_PATH" \
+            -k "$KEYCHAIN_PATH" \
+            -P "${CERT_PASS:-}" \
+            -T /usr/bin/codesign \
+            -T /usr/bin/security \
+            -T /usr/bin/productsign
+          rm -f "$P12_PATH"
+
+          for wwdr in AppleWWDRCAG3.cer AppleWWDRCAG4.cer AppleWWDRCAG6.cer AppleWWDRCA.cer; do
+            if curl -fsSL --retry 2 "https://www.apple.com/certificateauthority/${wwdr}" -o "$RUNNER_TEMP/${wwdr}"; then
+              security import "$RUNNER_TEMP/${wwdr}" -k "$KEYCHAIN_PATH" -T /usr/bin/codesign >/dev/null 2>&1 || true
+              rm -f "$RUNNER_TEMP/${wwdr}"
+            fi
+          done
+
+          EXISTING_KCS=$(security list-keychains -d user | tr -d '"' | awk '{$1=$1;print}')
+          # shellcheck disable=SC2086
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $EXISTING_KCS
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KEYCHAIN_PATH" >/dev/null
+
+          IDENT_OUTPUT=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH")
+          CERT_SHA1=$(printf '%s\n' "$IDENT_OUTPUT" | awk '/"Apple Development:/ {print $2; exit}')
+          if [ -z "$CERT_SHA1" ]; then
+            echo "::error::TIDEWAY_CERT_P12_BASE64 中找不到包含私鑰的 'Apple Development: ...' 簽署憑證，請確認匯出 .p12 時已一併選中憑證與展開後的私鑰。"
+            exit 1
+          fi
+
+          PROBE_BIN="$RUNNER_TEMP/team-probe-bin"
+          cp -f "$RELEASE_BIN_DIR/ScriptWorker" "$PROBE_BIN"
+          /usr/bin/codesign --force --sign "$CERT_SHA1" --timestamp=none "$PROBE_BIN"
+          PROBE_INFO=$(/usr/bin/codesign -dvvv "$PROBE_BIN" 2>&1)
+          rm -f "$PROBE_BIN"
+          DETECTED_TEAM=$(printf '%s\n' "$PROBE_INFO" | awk -F= '/^TeamIdentifier=/ {print $2; exit}' | tr -d '[:space:]')
+          if ! printf '%s' "$DETECTED_TEAM" | grep -Eq '^[A-Z0-9]{10}$'; then
+            echo "::error::無法從個人開發憑證解析出有效的 10 碼 TeamIdentifier（讀取值：'${DETECTED_TEAM}'）"
+            exit 1
+          fi
+          if [ -n "${EXPECTED_TEAM_SECRET:-}" ] && [ "$EXPECTED_TEAM_SECRET" != "$DETECTED_TEAM" ]; then
+            echo "::error::設定的 TIDEWAY_DEVELOPMENT_TEAM 與憑證內的 TeamIdentifier 不一致"
+            exit 1
+          fi
+          echo "::add-mask::$DETECTED_TEAM"
+          echo "TIDEWAY_SIGNING_MODE=development" >> "$GITHUB_ENV"
+          echo "TIDEWAY_SIGN_SHA1=$CERT_SHA1" >> "$GITHUB_ENV"
+          echo "TIDEWAY_SIGN_TEAM=$DETECTED_TEAM" >> "$GITHUB_ENV"
+          echo "Successfully verified Apple Development signing identity in ephemeral Keychain."
+
       - name: Package local self-use macOS .pkg installer and verify structure
         run: |
+          umask 022
           DELIVERY_DIR=/tmp/tideway-shared-scratch/delivery
           rm -rf "$DELIVERY_DIR"
-          python3 scripts/package_local_self_use.py \
-            --signing-mode ad-hoc \
-            --products "$RELEASE_BIN_DIR" \
-            --destination "$DELIVERY_DIR"
-          python3 scripts/validate_signed_app.py \
-            --app "$DELIVERY_DIR/Tideway.app" \
-            --mode unsigned
+          if [ "${TIDEWAY_SIGNING_MODE:-ad-hoc}" = "development" ]; then
+            CANDIDATE_DIR=/tmp/tideway-shared-scratch/unsigned-candidate
+            SIGNING_WS=/tmp/tideway-shared-scratch/signing-workspace
+            rm -rf "$CANDIDATE_DIR" "$SIGNING_WS"
+            python3 scripts/package_release_candidate.py \
+              --products "$RELEASE_BIN_DIR" \
+              --destination "$CANDIDATE_DIR" \
+              --expected-team "$TIDEWAY_SIGN_TEAM" \
+              --release current \
+              --previous-release current
+            python3 scripts/prepare_xcode_signing_bundle.py \
+              --app "$CANDIDATE_DIR/TidewayApp.app" \
+              --destination "$SIGNING_WS"
+            for step in scriptworker coreworker tunhelper runtimeagent refresh-pins; do
+              TIDEWAY_SIGN_IDENTITY="$TIDEWAY_SIGN_SHA1" PROJECT_DIR="$SIGNING_WS" \
+                "$SIGNING_WS/xcode_sign_step.sh" "$step"
+            done
+            chmod -R go-w "$SIGNING_WS/Candidate/TidewayApp.app"
+            TIDEWAY_SIGN_IDENTITY="$TIDEWAY_SIGN_SHA1" PROJECT_DIR="$SIGNING_WS" \
+              "$SIGNING_WS/xcode_sign_step.sh" outer-app
+            python3 scripts/validate_signed_app.py \
+              --app "$SIGNING_WS/Candidate/TidewayApp.app" \
+              --mode signed \
+              --expected-team "$TIDEWAY_SIGN_TEAM"
+            python3 scripts/package_local_self_use.py \
+              --signing-mode development \
+              --signed-app "$SIGNING_WS/Candidate/TidewayApp.app" \
+              --expected-team "$TIDEWAY_SIGN_TEAM" \
+              --destination "$DELIVERY_DIR"
+            rm -rf "$CANDIDATE_DIR" "$SIGNING_WS"
+          else
+            python3 scripts/package_local_self_use.py \
+              --signing-mode ad-hoc \
+              --products "$RELEASE_BIN_DIR" \
+              --destination "$DELIVERY_DIR"
+            python3 scripts/validate_signed_app.py \
+              --app "$DELIVERY_DIR/Tideway.app" \
+              --mode unsigned
+          fi
           mkdir -p "$DELIVERY_DIR/release-upload"
           cp "$DELIVERY_DIR/Tideway-local-install.pkg" \
              "$DELIVERY_DIR/Tideway-local-service-enable.pkg" \
@@ -264,19 +382,23 @@ jobs:
              "$DELIVERY_DIR/local-package.json" \
              "$DELIVERY_DIR/release-upload/"
           (cd "$DELIVERY_DIR/release-upload" && shasum -a 256 *.pkg local-package.json > SHA256SUMS.txt)
-          cat <<'EOF' > "$DELIVERY_DIR/release-upload/INSTALL-README.txt"
+          if [ "${TIDEWAY_SIGNING_MODE:-ad-hoc}" = "development" ]; then
+            SIGN_DESC="已使用個人 Apple Development 開發憑證完成正式簽署（支援完整特權 root TUN 全流量模式、遊戲全流量與標準代理模式）"
+          else
+            SIGN_DESC="本機自用 ad-hoc Hardened Runtime 臨時簽署（可直接開啟完整介面與標準系統代理；若需啟用 root TUN 全流量，請設定儲存庫簽署機密重新產出簽署版）"
+          fi
+          cat <<EOF > "$DELIVERY_DIR/release-upload/INSTALL-README.txt"
           汐流 (Tideway) macOS Apple Silicon (arm64) 本機自用安裝包說明
           ============================================================
-          1. 本安裝包由 GitHub Actions Apple Silicon macOS 環境自動編譯並通過全部單元與端對端測試後打包。
-          2. 採用本機自用 ad-hoc Hardened Runtime 簽署（不含付費 Apple Developer ID 公證憑證），適用 macOS 13.0+ (Apple Silicon)。
-             - 可直接安裝並使用完整圖形介面、原生設定編輯器與標準代理模式。
-             - 若需啟用特權 root TUN 全流量模式，因安全防呆契約要求已簽署的 Apple Development 憑證，請於本機 Mac 以免費個人 Apple ID 憑證重新簽署後打包。
+          1. 本安裝包由 GitHub Actions Apple Silicon macOS 環境自動編譯並驗證打包。
+          2. 簽署模式：${SIGN_DESC}，適用 macOS 13.0+ (Apple Silicon)。
           3. 【macOS 15+ 出現「無法驗證 / 只有完成和丟到垃圾桶」的官方安裝方法】
              因未經付費公證且由瀏覽器下載，macOS 會附加隔離標記，這屬於蘋果預設安全機制，並非檔案損壞。
              ▶ 方法一（免終端機，圖形介面直接開啟）：
                (1) 雙擊 Tideway-local-install.pkg 出現提示時，點選「完成」（切勿點丟到垃圾桶）。
                (2) 開啟「系統設定 → 隱私權與安全性」，捲動至最下方「安全性」區塊。
                (3) 點選 Tideway-local-install.pkg 旁邊的「仍要打開」並輸入密碼，即可正常啟動安裝程式。
+               (4) 安裝完成後請至「系統設定 → 一般 → 登入項目與延伸功能 → 允許在背景執行」確認汐流背景服務已開啟。
              ▶ 方法二（終端機解除瀏覽器隔離標記並安裝）：
                xattr -dr com.apple.quarantine Tideway-local-install.pkg
                sudo installer -pkg Tideway-local-install.pkg -target /
@@ -284,6 +406,14 @@ jobs:
              shasum -a 256 -c SHA256SUMS.txt
           EOF
           ls -lh "$DELIVERY_DIR/release-upload/"
+
+      - name: Destroy ephemeral signing Keychain
+        if: always()
+        run: |
+          if [ -n "${TIDEWAY_CI_KEYCHAIN:-}" ] && [ -f "${TIDEWAY_CI_KEYCHAIN}" ]; then
+            security delete-keychain "${TIDEWAY_CI_KEYCHAIN}" 2>/dev/null || rm -f "${TIDEWAY_CI_KEYCHAIN}"
+          fi
+          rm -f "$RUNNER_TEMP/signing-cert.p12" "$RUNNER_TEMP/team-probe-bin"
 
       - name: Upload downloadable macOS ARM64 installer artifact
         uses: actions/upload-artifact@v4
@@ -304,12 +434,20 @@ jobs:
             RELEASE_TAG="v21.0-build.${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
           fi
           RELEASE_TITLE="汐流 Tideway ${RELEASE_TAG} (macOS Apple Silicon)"
+          if [ "${TIDEWAY_SIGNING_MODE:-ad-hoc}" = "development" ]; then
+            SIGN_BADGE="**已正式簽署個人 Apple Development 憑證（完整支援特權 root TUN 全流量模式、遊戲全流量與標準代理）**"
+            SIGN_REMINDER="- 本版本已在雲端自動完成個人開發者憑證簽署與固定雜湊封印，安裝後請確認 **系統設定 → 一般 → 登入項目與延伸功能 → 允許在背景執行** 中已開啟汐流背景服務，即可直接啟動增強模式（TUN 全流量）。"
+          else
+            SIGN_BADGE="本機自用 ad-hoc 臨時簽署（尚未設定個人開發憑證機密，僅支援標準系統代理模式）"
+            SIGN_REMINDER="- 目前尚未偵測到 \`TIDEWAY_CERT_P12_BASE64\` 簽署機密，故此版本僅支援標準系統代理模式；設定儲存庫 Actions Secrets 後重新執行工作流程，即可自動產出支援完整 root TUN 全流量的正式簽署安裝包。"
+          fi
           cat <<EOF > "$DELIVERY_DIR/RELEASE_NOTES.md"
           ## 汐流 (Tideway) macOS Apple Silicon (arm64) 自動建置發佈
 
           - **版本標籤**：\`${RELEASE_TAG}\`
           - **來源分支 / 提交**：\`${GITHUB_REF_NAME}\` (\`${GITHUB_SHA:0:7}\`)
-          - **自動化驗證**：已於 GitHub Actions Apple Silicon macOS 通過全部靜態檢查、Go 核心單元測試、Swift 單元測試、端對端測試與跨磁碟卷相容性驗證。
+          - **簽署狀態**：${SIGN_BADGE}
+          - **自動化驗證**：已於 GitHub Actions Apple Silicon macOS 完成自動化驗證與封裝檢查。
 
           ### 直接下載主安裝包
           在下方 **Assets** 區塊直接下載 **\`Tideway-local-install.pkg\`** 即可（其餘三個 \`service-*.pkg\` 為系統背景服務進階管理包，一般安裝只需主安裝包）。
@@ -335,9 +473,8 @@ jobs:
 
           ---
 
-          ### 功能範圍提醒
-          - 本安裝包採用本機自用 ad-hoc Hardened Runtime 簽署，安裝後可直接開啟完整介面、使用雙層原生設定編輯器與標準代理模式。
-          - 若需啟用特權 root TUN 全流量接管（含遊戲全流量），因內建安全契約嚴格要求已簽署的 Apple Development 憑證，請於本機 Mac 以您個人的免費 Apple ID 憑證重新簽署後打包。
+          ### 功能範圍與背景權限提醒
+          ${SIGN_REMINDER}
           EOF
 
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then

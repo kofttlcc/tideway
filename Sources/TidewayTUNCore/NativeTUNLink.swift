@@ -162,6 +162,8 @@ package final class NativeTUNLink: @unchecked Sendable {
     private var pending: [UUID: NativeTUNCall] = [:]
     private var originAgentPeerFD: Int32 = -1
     private var invalidated = false
+    private var hasDispatchedMutatingCommand = false
+    private var abortFailure: NativeRuntimeFailure?
     private var _last: NativeTUNResponse?
     private var _lastFullRevalidationUptime: TimeInterval = 0
     private static let fullRevalidationIntervalSeconds: TimeInterval = 300.0
@@ -253,9 +255,9 @@ package final class NativeTUNLink: @unchecked Sendable {
         connection = NSXPCConnection(machServiceName: NativeTUNPackage.service, options: .privileged)
         connection.remoteObjectInterface = NSXPCInterface(with: NativeTUNXPC.self)
         connection.setCodeSigningRequirement(try authorization.requirement("helper", info: info))
-        connection.invalidationHandler = { [weak self] in self?.abortConnection() }
-        connection.interruptionHandler = { [weak self] in self?.abortConnection() }
-        cancellation?.onCancel { [weak self] in self?.abortConnection() }
+        connection.invalidationHandler = { [weak self] in self?.abortConnection(reason: .xpcDisconnected) }
+        connection.interruptionHandler = { [weak self] in self?.abortConnection(reason: .xpcDisconnected) }
+        cancellation?.onCancel { [weak self] in self?.abortConnection(reason: .explicitCancel) }
         guard cancellation?.isCancelled != true else {
             throw NativeRuntimeFailure("cancelled", "helper 連通前已取消")
         }
@@ -349,7 +351,8 @@ package final class NativeTUNLink: @unchecked Sendable {
         guard stored else {
             Darwin.close(sv[0])
             Darwin.close(sv[1])
-            throw NativeRuntimeFailure("tunOutcomeUnknown", "helper 連線已退役，需新連線回讀")
+            let recorded = stateLock.withLock { abortFailure }
+            throw recorded ?? NativeRuntimeFailure("tunOutcomeUnknown", "helper 連線已退役，需新連線回讀")
         }
 
         let handle = FileHandle(fileDescriptor: sv[1], closeOnDealloc: true)
@@ -361,9 +364,12 @@ package final class NativeTUNLink: @unchecked Sendable {
 
         let accepted = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Bool, Error>) in
             let gate = NativeTUNBoolGate(continuation)
-            let stillActive = stateLock.withLock { !invalidated }
-            guard stillActive else {
-                gate.finish(.failure(.init("tunOutcomeUnknown", "helper 連線已退役，需新連線回讀")))
+            let existingAbort = stateLock.withLock { () -> NativeRuntimeFailure? in
+                guard invalidated else { return nil }
+                return abortFailure ?? .init("tunOutcomeUnknown", "helper 連線已退役，需新連線回讀")
+            }
+            if let existingAbort {
+                gate.finish(.failure(existingAbort))
                 return
             }
             guard let remote = connection.remoteObjectProxyWithErrorHandler({ _ in
@@ -386,14 +392,32 @@ package final class NativeTUNLink: @unchecked Sendable {
         }
     }
 
-    package func abortConnection() {
-        let failure = NativeRuntimeFailure("tunOutcomeUnknown", "已取消 helper 連線；已受理子程序須由 helper join／reconcile")
-        let gates = stateLock.withLock {
+    package enum AbortReason: Sendable {
+        case explicitCancel
+        case xpcDisconnected
+    }
+
+    package func abortConnection(reason: AbortReason = .explicitCancel) {
+        let isDevelopmentSigned = (authorization.team != nil) || (authorization.local?.signing?.mode == "development")
+        let (gates, failure) = stateLock.withLock { () -> ([NativeTUNCall], NativeRuntimeFailure) in
             invalidated = true
             closeOriginAgentPeerFDLocked()
             let values = Array(pending.values)
             pending.removeAll()
-            return values
+            let hadMutation = hasDispatchedMutatingCommand || _activeWorkerID != nil
+            let resolved: NativeRuntimeFailure
+            if let existing = abortFailure {
+                resolved = existing
+            } else if reason == .xpcDisconnected && !hadMutation {
+                let detail = isDevelopmentSigned
+                    ? "系統背景輔助服務尚未啟動或未獲『允許在背景執行』批准；請至系統設定檢查登入項目與延伸功能"
+                    : "目前安裝為免憑證臨時簽署版本，系統背景輔助服務與全流量虛擬網卡需要個人開發者憑證簽署；請安裝已簽署版本，或先關閉增強模式改用一般系統代理"
+                resolved = NativeRuntimeFailure("tunHelperUnavailable", detail)
+            } else {
+                resolved = NativeRuntimeFailure("tunOutcomeUnknown", "已取消 helper 連線；已受理子程序須由 helper join／reconcile")
+            }
+            abortFailure = resolved
+            return (values, resolved)
         }
         releaseLeaseActivity()
         serialGate.abort(failure)
@@ -441,13 +465,18 @@ package final class NativeTUNLink: @unchecked Sendable {
         defer { _ = stateLock.withLock { pending.removeValue(forKey: requestID) } }
         let receivedBytes = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
             let gate = NativeTUNCall(continuation)
-            let admitted = stateLock.withLock {
-                if invalidated { return false }
+            let existingAbort = stateLock.withLock { () -> NativeRuntimeFailure? in
+                if invalidated {
+                    return abortFailure ?? .init("tunOutcomeUnknown", "helper 連線已退役，需新連線回讀")
+                }
+                if isMutating {
+                    hasDispatchedMutatingCommand = true
+                }
                 pending[requestID] = gate
-                return true
+                return nil
             }
-            guard admitted else {
-                gate.finish(.failure(.init("tunOutcomeUnknown", "helper 連線已退役，需新連線回讀")))
+            if let existingAbort {
+                gate.finish(.failure(existingAbort))
                 return
             }
             guard let remote = connection.remoteObjectProxyWithErrorHandler({ _ in
