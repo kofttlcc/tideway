@@ -66,14 +66,173 @@ package enum NativeLocalInstallation {
         let team: String?
     }
 
+    private final class IdentityStore: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [String: Identity]
+
+        init(_ entries: [String: Identity]) {
+            self.entries = entries
+        }
+
+        func snapshot() -> [String: Identity] {
+            lock.withLock { entries }
+        }
+
+        func applyUpdates(_ updates: [String: Identity]) {
+            guard !updates.isEmpty else { return }
+            lock.withLock {
+                for (path, identity) in updates {
+                    entries[path] = identity
+                }
+            }
+        }
+    }
+
     package struct Trust: Sendable {
-        let manifestDigest: String, definition: Manifest, signing: NativeSigningPolicy.Installation?, identities: [String: Identity]
+        let manifestDigest: String
+        let definition: Manifest
+        let signing: NativeSigningPolicy.Installation?
+        let versionRoot: URL
+        let manifestURL: URL
+        let installedDaemon: Bool
+        private let identityStore: IdentityStore
+
+        var identities: [String: Identity] {
+            identityStore.snapshot()
+        }
+
+        init(
+            manifestDigest: String,
+            definition: Manifest,
+            signing: NativeSigningPolicy.Installation?,
+            versionRoot: URL,
+            manifestURL: URL,
+            installedDaemon: Bool,
+            identities: [String: Identity]
+        ) {
+            self.manifestDigest = manifestDigest
+            self.definition = definition
+            self.signing = signing
+            self.versionRoot = versionRoot
+            self.manifestURL = manifestURL
+            self.installedDaemon = installedDaemon
+            self.identityStore = IdentityStore(identities)
+        }
 
         package func requirement(_ member: String) throws -> String {
             guard let component = definition.components[member] else {
                 throw NativeRuntimeFailure("localComponentMissing", "安裝清單缺少固定元件：" + member)
             }
             return try NativeSigningPolicy.requirement(identifier: component.identifier, cdhash: component.cdhash, policy: signing)
+        }
+
+        private func relativePath(for absolutePath: String) -> String? {
+            let rootPath = versionRoot.path
+            let prefix = rootPath.hasSuffix("/") ? rootPath : (rootPath + "/")
+            guard absolutePath.hasPrefix(prefix) else { return nil }
+            let rel = String(absolutePath.dropFirst(prefix.count))
+            return rel.isEmpty ? nil : rel
+        }
+
+        private func component(forRelativePath rel: String) -> Component? {
+            definition.components.values.first { $0.path == rel }
+        }
+
+        private func verifyCtimeOnlyDirectoryDrift(
+            path: String,
+            url: URL,
+            current: Identity,
+            expected: Identity
+        ) throws {
+            guard current.matchesImmutableContent(as: expected),
+                  let rel = relativePath(for: path),
+                  let expectedMode = definition.directories[rel],
+                  current.mode & 0o777 == expectedMode else {
+                throw NativeRuntimeFailure(
+                    "localInstallationChanged",
+                    "本機安裝檔身分或內容 metadata 已改變（\(path): \(current.diffSummary(against: expected))）；保留接管責任，禁止替代核心"
+                )
+            }
+            let children: [URL]
+            do {
+                children = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
+            } catch {
+                throw NativeRuntimeFailure("localInventoryUnknown", "安裝內容未能列出：" + rel)
+            }
+            for child in children {
+                let childRel = rel + "/" + child.lastPathComponent
+                guard definition.files[childRel] != nil || definition.directories[childRel] != nil else {
+                    throw NativeRuntimeFailure("localUnlistedFile", "已安裝 App 出現未核定項目：" + childRel)
+                }
+            }
+        }
+
+        private func verifyCtimeOnlyFileDrift(
+            fd: Int32,
+            path: String,
+            url: URL,
+            current: Identity,
+            expected: Identity
+        ) throws -> Identity {
+            guard current.matchesImmutableContent(as: expected) else {
+                throw NativeRuntimeFailure(
+                    "localInstallationChanged",
+                    "本機安裝檔身分或內容 metadata 已改變（\(path): \(current.diffSummary(against: expected))）；保留接管責任，禁止替代核心"
+                )
+            }
+            let expectedBytes: Int
+            let expectedMode: UInt16
+            let expectedSHA256: String
+            let matchedComponent: Component?
+
+            if let rel = relativePath(for: path), let record = definition.files[rel] {
+                expectedBytes = record.bytes
+                expectedMode = record.mode
+                expectedSHA256 = record.sha256
+                matchedComponent = component(forRelativePath: rel)
+            } else if path == manifestURL.path {
+                expectedBytes = Int(expected.bytes)
+                expectedMode = expected.mode & 0o777
+                expectedSHA256 = manifestDigest
+                matchedComponent = nil
+            } else if installedDaemon, path == NativeLocalInstallation.daemon.path {
+                expectedBytes = Int(expected.bytes)
+                expectedMode = expected.mode & 0o777
+                expectedSHA256 = definition.daemonSHA256
+                matchedComponent = nil
+            } else {
+                throw NativeRuntimeFailure(
+                    "localInstallationChanged",
+                    "本機安裝檔身分或內容 metadata 已改變（\(path): \(current.diffSummary(against: expected))）；保留接管責任，禁止替代核心"
+                )
+            }
+
+            let (digest, reverifiedIdentity) = try NativeLocalInstallation.digestAndIdentityFromProtectedFD(
+                fd,
+                url: url,
+                expectedBytes: expectedBytes,
+                expectedMode: expectedMode
+            )
+            guard digest == expectedSHA256,
+                  reverifiedIdentity.matchesImmutableContent(as: expected) else {
+                throw NativeRuntimeFailure("localFileChanged", "已安裝檔案、權限或 SHA-256 不符：" + url.lastPathComponent)
+            }
+            try NativeLocalInstallation.validate(fd, directory: false)
+            let postValidate = try Identity(fd, directory: false)
+            guard postValidate.matchesImmutableContent(as: expected) else {
+                throw NativeRuntimeFailure("localFileChanged", "已安裝檔案在驗證期間改變：" + url.lastPathComponent)
+            }
+            if let matchedComponent {
+                _ = try NativeLocalInstallation.inspectComponentPolicy(
+                    url,
+                    identifier: matchedComponent.identifier,
+                    sha256: matchedComponent.sha256,
+                    cdhash: matchedComponent.cdhash,
+                    signing: signing,
+                    preverifiedSHA256: digest
+                )
+            }
+            return postValidate
         }
 
         package func revalidate() throws {
@@ -123,13 +282,15 @@ package enum NativeLocalInstallation {
                 return parentFD
             }
 
-            let sortedEntries = identities.sorted { lhs, rhs in
+            let snapshot = identityStore.snapshot()
+            let sortedEntries = snapshot.sorted { lhs, rhs in
                 if lhs.value.directory != rhs.value.directory {
                     return lhs.value.directory && !rhs.value.directory
                 }
                 return lhs.key.count < rhs.key.count
             }
 
+            var refreshedIdentities: [String: Identity] = [:]
             for (path, identity) in sortedEntries {
                 let url = URL(fileURLWithPath: path)
                 guard url.isFileURL,
@@ -140,8 +301,10 @@ package enum NativeLocalInstallation {
                 }
                 if identity.directory {
                     let fd = try ensureValidatedDirectory(path)
-                    guard try Identity(fd, directory: true) == identity else {
-                        throw NativeRuntimeFailure("localInstallationChanged", "本機安裝檔身分或內容 metadata 已改變；保留接管責任，禁止替代核心")
+                    let current = try Identity(fd, directory: true)
+                    if current != identity {
+                        try verifyCtimeOnlyDirectoryDrift(path: path, url: url, current: current, expected: identity)
+                        refreshedIdentities[path] = current
                     }
                 } else {
                     let parentPath = url.deletingLastPathComponent().path
@@ -153,11 +316,20 @@ package enum NativeLocalInstallation {
                     }
                     defer { close(fd) }
                     try NativeLocalInstallation.validate(fd, directory: false)
-                    guard try Identity(fd, directory: false) == identity else {
-                        throw NativeRuntimeFailure("localInstallationChanged", "本機安裝檔身分或內容 metadata 已改變；保留接管責任，禁止替代核心")
+                    let current = try Identity(fd, directory: false)
+                    if current != identity {
+                        let reverified = try verifyCtimeOnlyFileDrift(
+                            fd: fd,
+                            path: path,
+                            url: url,
+                            current: current,
+                            expected: identity
+                        )
+                        refreshedIdentities[path] = reverified
                     }
                 }
             }
+            identityStore.applyUpdates(refreshedIdentities)
         }
     }
 
@@ -165,7 +337,35 @@ package enum NativeLocalInstallation {
         let directory: Bool, device: Int32, inode: UInt64, owner: UInt32, group: UInt32, mode: UInt16, links: UInt64, bytes: Int64
         let mtime: Int, mtimeNS: Int, ctime: Int, ctimeNS: Int
 
-        init(_ fd: Int32, directory: Bool) throws {
+        package init(
+            directory: Bool,
+            device: Int32,
+            inode: UInt64,
+            owner: UInt32,
+            group: UInt32,
+            mode: UInt16,
+            links: UInt64,
+            bytes: Int64,
+            mtime: Int,
+            mtimeNS: Int,
+            ctime: Int,
+            ctimeNS: Int
+        ) {
+            self.directory = directory
+            self.device = device
+            self.inode = inode
+            self.owner = owner
+            self.group = group
+            self.mode = mode
+            self.links = links
+            self.bytes = bytes
+            self.mtime = mtime
+            self.mtimeNS = mtimeNS
+            self.ctime = ctime
+            self.ctimeNS = ctimeNS
+        }
+
+        package init(_ fd: Int32, directory: Bool) throws {
             var value = stat()
             guard fstat(fd, &value) == 0 else {
                 throw NativeRuntimeFailure("localIdentityUnknown", "安裝檔身分未確認")
@@ -182,6 +382,41 @@ package enum NativeLocalInstallation {
             mtimeNS = value.st_mtimespec.tv_nsec
             ctime = value.st_ctimespec.tv_sec
             ctimeNS = value.st_ctimespec.tv_nsec
+        }
+
+        /// Returns true iff every structural and content stat field matches (everything except
+        /// APFS `ctime`, which macOS updates on benign extended-attribute changes such as
+        /// `com.apple.provenance`, `com.apple.lastuseddate#PS`, or LaunchServices/syspolicyd scans).
+        package func matchesImmutableContent(as other: Identity) -> Bool {
+            directory == other.directory
+                && device == other.device
+                && inode == other.inode
+                && owner == other.owner
+                && group == other.group
+                && mode == other.mode
+                && links == other.links
+                && bytes == other.bytes
+                && mtime == other.mtime
+                && mtimeNS == other.mtimeNS
+        }
+
+        package func diffSummary(against expected: Identity) -> String {
+            var diffs: [String] = []
+            if directory != expected.directory { diffs.append("dir:\(expected.directory)->\(directory)") }
+            if device != expected.device { diffs.append("dev:\(expected.device)->\(device)") }
+            if inode != expected.inode { diffs.append("ino:\(expected.inode)->\(inode)") }
+            if owner != expected.owner { diffs.append("uid:\(expected.owner)->\(owner)") }
+            if group != expected.group { diffs.append("gid:\(expected.group)->\(group)") }
+            if mode != expected.mode { diffs.append("mode:\(String(expected.mode, radix: 8))->\(String(mode, radix: 8))") }
+            if links != expected.links { diffs.append("nlink:\(expected.links)->\(links)") }
+            if bytes != expected.bytes { diffs.append("bytes:\(expected.bytes)->\(bytes)") }
+            if mtime != expected.mtime || mtimeNS != expected.mtimeNS {
+                diffs.append("mtime:\(expected.mtime).\(expected.mtimeNS)->\(mtime).\(mtimeNS)")
+            }
+            if ctime != expected.ctime || ctimeNS != expected.ctimeNS {
+                diffs.append("ctime:\(expected.ctime).\(expected.ctimeNS)->\(ctime).\(ctimeNS)")
+            }
+            return diffs.isEmpty ? "none" : diffs.joined(separator: ",")
         }
     }
 
@@ -631,7 +866,15 @@ package enum NativeLocalInstallation {
             defer { close(fd) }
             identities[path.path] = try Identity(fd, directory: directory)
         }
-        return .init(manifestDigest: NativeWire.digest(bytes), definition: definition, signing: effectiveSigning, identities: identities)
+        return .init(
+            manifestDigest: NativeWire.digest(bytes),
+            definition: definition,
+            signing: effectiveSigning,
+            versionRoot: targetVersion,
+            manifestURL: targetManifest,
+            installedDaemon: installedDaemon,
+            identities: identities
+        )
     }
 
     package static func serviceEnabled() throws -> Bool {

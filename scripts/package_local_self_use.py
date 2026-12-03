@@ -332,11 +332,11 @@ def installer_scripts(
     if initial:
         app_link = "/Applications/Tideway.app"
         target_app = version_root + "/Tideway.app"
+        post += "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f " + shell_literal(target_app) + " >/dev/null 2>&1 || true\n"
         post += shell_literal(helper) + " " + shell_literal("--local-service-" + operation) + "\n"
         post += "if [ ! -e " + shell_literal(app_link) + " ] || [ -L " + shell_literal(app_link) + " ]; then\n"
         post += "    /bin/ln -sfn " + shell_literal(target_app) + " " + shell_literal(app_link) + "\n"
         post += "fi\n"
-        post += "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f " + shell_literal(target_app) + " >/dev/null 2>&1 || true\n"
     else:
         post += "exec " + shell_literal(helper) + " " + shell_literal("--local-service-" + operation) + "\n"
     (directory / "postinstall").write_text(post, encoding="utf-8")

@@ -613,6 +613,83 @@ struct NativeTransportTests {
         #expect(decoded.signing == nil)
     }
 
+    @Test("NativeLocalInstallation.Identity isolates ctime-only xattr bumps while failing closed on content/ownership/permission/mtime changes")
+    func localInstallationIdentityCtimeDriftClassification() throws {
+        let base = NativeLocalInstallation.Identity(
+            directory: false,
+            device: 16_777_220,
+            inode: 42_001,
+            owner: 0,
+            group: 0,
+            mode: 0o100644,
+            links: 1,
+            bytes: 1024,
+            mtime: 1_700_000_000,
+            mtimeNS: 123_456,
+            ctime: 1_700_000_000,
+            ctimeNS: 123_456
+        )
+        let ctimeOnly = NativeLocalInstallation.Identity(
+            directory: false,
+            device: 16_777_220,
+            inode: 42_001,
+            owner: 0,
+            group: 0,
+            mode: 0o100644,
+            links: 1,
+            bytes: 1024,
+            mtime: 1_700_000_000,
+            mtimeNS: 123_456,
+            ctime: 1_700_000_005,
+            ctimeNS: 789_000
+        )
+        #expect(ctimeOnly != base)
+        #expect(ctimeOnly.matchesImmutableContent(as: base))
+        #expect(ctimeOnly.diffSummary(against: base).contains("ctime:"))
+
+        let mutatedMtime = NativeLocalInstallation.Identity(
+            directory: false, device: 16_777_220, inode: 42_001, owner: 0, group: 0,
+            mode: 0o100644, links: 1, bytes: 1024, mtime: 1_700_000_001, mtimeNS: 123_456,
+            ctime: 1_700_000_001, ctimeNS: 123_456
+        )
+        #expect(!mutatedMtime.matchesImmutableContent(as: base))
+        #expect(mutatedMtime.diffSummary(against: base).contains("mtime:"))
+
+        let mutatedMode = NativeLocalInstallation.Identity(
+            directory: false, device: 16_777_220, inode: 42_001, owner: 0, group: 0,
+            mode: 0o100664, links: 1, bytes: 1024, mtime: 1_700_000_000, mtimeNS: 123_456,
+            ctime: 1_700_000_001, ctimeNS: 0
+        )
+        #expect(!mutatedMode.matchesImmutableContent(as: base))
+        #expect(mutatedMode.diffSummary(against: base).contains("mode:"))
+
+        let mutatedInode = NativeLocalInstallation.Identity(
+            directory: false, device: 16_777_220, inode: 42_002, owner: 0, group: 0,
+            mode: 0o100644, links: 1, bytes: 1024, mtime: 1_700_000_000, mtimeNS: 123_456,
+            ctime: 1_700_000_000, ctimeNS: 123_456
+        )
+        #expect(!mutatedInode.matchesImmutableContent(as: base))
+        #expect(mutatedInode.diffSummary(against: base).contains("ino:"))
+
+        // Verify real APFS xattr write bumps ctime without changing immutable content fields.
+        let dir = try TransportTestFixtures.makeIsolatedTempDir("identity-xattr")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appendingPathComponent("probe.txt")
+        try Data("sealed-content".utf8).write(to: fileURL)
+
+        let fd1 = open(fileURL.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        #expect(fd1 >= 0)
+        defer { if fd1 >= 0 { close(fd1) } }
+        let before = try NativeLocalInstallation.Identity(fd1, directory: false)
+
+        let payload = Array("provenance".utf8)
+        let setRC = setxattr(fileURL.path, "local.tideway.test.xattr", payload, payload.count, 0, XATTR_NOFOLLOW)
+        #expect(setRC == 0)
+
+        let after = try NativeLocalInstallation.Identity(fd1, directory: false)
+        #expect(after.matchesImmutableContent(as: before))
+    }
+
     @Test("NativeTUNInterface allows preallocated fd=-1 upgrade on matching name/index/unit while rejecting real FD or socket mutations")
     func tunInterfaceTransitionChecks() {
         let preallocated = NativeTUNInterface(name: "utun4", index: 11, fd: -1, unit: 5, socketDigest: "pre")
