@@ -415,11 +415,100 @@ jobs:
           fi
           rm -f "$RUNNER_TEMP/signing-cert.p12" "$RUNNER_TEMP/team-probe-bin"
 
+      - name: Verify live macOS 15 .pkg install, upgrade, daemon & XPC handshake
+        if: env.TIDEWAY_SIGNING_MODE == 'development'
+        run: |
+          set +e
+          DELIVERY_DIR=/tmp/tideway-shared-scratch/delivery
+          APP_BIN="/Library/Application Support/TidewayLocal/versions/current/Tideway.app/Contents/MacOS/TidewayApp"
+          HELPER_BIN="/Library/Application Support/TidewayLocal/versions/current/Tideway.app/Contents/Library/LaunchServices/NativeTUNHelper"
+          DIAG_LOG="/Library/Application Support/TidewayLocal/State/tun-helper-diagnostics.log"
+
+          dump_diagnostics() {
+            echo "=== DIAGNOSTICS: launchctl print ==="
+            sudo launchctl print system/local.tideway.native.tunhelper 2>&1 || true
+            echo "=== DIAGNOSTICS: ps NativeTUNHelper / NativeRuntimeAgent ==="
+            ps aux | grep -E 'NativeTUNHelper|NativeRuntimeAgent|TidewayApp' | grep -v grep || true
+            echo "=== DIAGNOSTICS: State directory ==="
+            sudo ls -la "/Library/Application Support/TidewayLocal/State" 2>&1 || true
+            if sudo test -f "$DIAG_LOG"; then
+              echo "=== DIAGNOSTICS: tun-helper-diagnostics.log ==="
+              sudo tail -n 80 "$DIAG_LOG" 2>&1 || true
+            fi
+            echo "=== DIAGNOSTICS: codesign -dvvv on installed NativeTUNHelper ==="
+            /usr/bin/codesign -dvvv "$HELPER_BIN" 2>&1 || true
+            if ! pgrep -f "NativeTUNHelper" >/dev/null 2>&1; then
+              echo "=== DIAGNOSTICS: direct foreground probe of NativeTUNHelper (3s timeout) ==="
+              python3 -c '
+          import subprocess
+          try:
+              r = subprocess.run(["sudo", "/Library/Application Support/TidewayLocal/versions/current/Tideway.app/Contents/Library/LaunchServices/NativeTUNHelper"], capture_output=True, text=True, timeout=3)
+              print("rc=", r.returncode, "stdout=", r.stdout, "stderr=", r.stderr)
+          except subprocess.TimeoutExpired as e:
+              print("stayed running for 3s; stdout=", e.stdout, "stderr=", e.stderr)
+          ' || true
+            fi
+            echo "=== DIAGNOSTICS: unified log (last 2m) ==="
+            sudo log show --last 2m --style compact --predicate 'process == "NativeTUNHelper" OR process == "NativeRuntimeAgent" OR process == "TidewayApp" OR (process == "launchd" AND eventMessage CONTAINS "tideway")' 2>&1 | tail -n 80 || true
+          }
+
+          run_probe() {
+            local phase="$1"
+            echo "=== Running --probe-tun-status ($phase) ==="
+            python3 -c '
+          import subprocess, sys
+          try:
+              r = subprocess.run([sys.argv[1], "--probe-tun-status"], capture_output=True, text=True, timeout=25)
+              print("PROBE_RC=", r.returncode)
+              if r.stdout: print("PROBE_STDOUT=", r.stdout.strip())
+              if r.stderr: print("PROBE_STDERR=", r.stderr.strip())
+              sys.exit(r.returncode)
+          except subprocess.TimeoutExpired as e:
+              print("PROBE_TIMEOUT stdout=", e.stdout, "stderr=", e.stderr)
+              sys.exit(124)
+          ' "$APP_BIN"
+            return $?
+          }
+
+          echo "=== Step 1: Fresh install of signed Tideway-local-install.pkg ==="
+          sudo installer -verbose -pkg "$DELIVERY_DIR/Tideway-local-install.pkg" -target /
+          INSTALL_RC=$?
+          echo "FRESH_INSTALL_RC=$INSTALL_RC"
+          if [ "$INSTALL_RC" -ne 0 ]; then
+            dump_diagnostics
+            exit 1
+          fi
+          sleep 2
+          run_probe "fresh-install"
+          FRESH_RC=$?
+          if [ "$FRESH_RC" -ne 0 ]; then
+            dump_diagnostics
+            exit 1
+          fi
+
+          echo "=== Step 2: In-place upgrade reinstall of signed Tideway-local-install.pkg ==="
+          sudo installer -verbose -pkg "$DELIVERY_DIR/Tideway-local-install.pkg" -target /
+          UPGRADE_RC=$?
+          echo "UPGRADE_INSTALL_RC=$UPGRADE_RC"
+          if [ "$UPGRADE_RC" -ne 0 ]; then
+            dump_diagnostics
+            exit 1
+          fi
+          sleep 2
+          run_probe "upgrade-reinstall"
+          UPGRADE_PROBE_RC=$?
+          if [ "$UPGRADE_PROBE_RC" -ne 0 ]; then
+            dump_diagnostics
+            exit 1
+          fi
+          echo "=== Live macOS 15 .pkg fresh install + upgrade + NativeTUNHelper XPC handshake PASSED ==="
+
       - name: Upload downloadable macOS ARM64 installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: tideway-macos-arm64-installer
           retention-days: 30
+          overwrite: true
           path: /tmp/tideway-shared-scratch/delivery/release-upload/
 
       - name: Publish permanent GitHub Release with direct .pkg downloads

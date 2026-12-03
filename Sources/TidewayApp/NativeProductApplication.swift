@@ -27,6 +27,10 @@ enum TidewayAboutInfo {
 
 @MainActor enum NativeProductApplication {
     static func run() {
+        if CommandLine.arguments.contains("--probe-tun-status") {
+            runReadOnlyTUNStatusProbe()
+            return
+        }
         LegacyBrandMigration.migrateIfNeeded()
         let dataRoot = NativeProductEnvironment.dataRoot
         let launchedByAgent = TidewaySingleInstanceGate.isLaunchedByAgent()
@@ -48,6 +52,37 @@ enum TidewayAboutInfo {
         let coordinator = NativeProductCoordinator(dataRoot: dataRoot, launchedByAgent: launchedByAgent)
         app.delegate = coordinator
         withExtendedLifetime(coordinator) { app.run() }
+    }
+
+    private static func runReadOnlyTUNStatusProbe() {
+        let contentsURL = Bundle.main.bundleURL.appendingPathComponent("Contents")
+        Task.detached(priority: .userInitiated) {
+            do {
+                let client = try NativeRuntimeClient(contents: contentsURL)
+                defer { client.disconnect() }
+                let hello = try await client.hello()
+                let status = try await client.tunStatus()
+                let summary: [String: Any] = [
+                    "ok": status.successful,
+                    "helloStage": hello.stage,
+                    "stage": status.stage,
+                    "code": status.code ?? "",
+                    "message": status.message ?? "",
+                    "tunStage": status.tun?.stage ?? "",
+                    "tunJoined": status.tun?.joined ?? false,
+                ]
+                if let data = try? JSONSerialization.data(withJSONObject: summary, options: [.sortedKeys]),
+                   let text = String(data: data, encoding: .utf8) {
+                    FileHandle.standardOutput.write(Data((text + "\n").utf8))
+                }
+                Darwin.exit(status.successful ? 0 : 1)
+            } catch {
+                let text = "probe_error: \(error)\n"
+                FileHandle.standardError.write(Data(text.utf8))
+                Darwin.exit(2)
+            }
+        }
+        dispatchMain()
     }
 }
 

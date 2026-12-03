@@ -372,8 +372,12 @@ package final class NativeTUNLink: @unchecked Sendable {
                 gate.finish(.failure(existingAbort))
                 return
             }
-            guard let remote = connection.remoteObjectProxyWithErrorHandler({ _ in
-                gate.finish(.failure(.init("tunHelperUnavailable", "註冊 originAgent socket 時 helper 失聯")))
+            guard let remote = connection.remoteObjectProxyWithErrorHandler({ error in
+                let nsError = error as NSError
+                gate.finish(.failure(.init(
+                    "tunHelperUnavailable",
+                    "註冊 originAgent socket 時 helper 失聯（\(nsError.domain) \(nsError.code)：\(nsError.localizedDescription)）"
+                )))
             }) as? NativeTUNXPC else {
                 gate.finish(.failure(.init("tunHelperUnavailable", "正式 helper 不可用")))
                 return
@@ -479,8 +483,12 @@ package final class NativeTUNLink: @unchecked Sendable {
                 gate.finish(.failure(existingAbort))
                 return
             }
-            guard let remote = connection.remoteObjectProxyWithErrorHandler({ _ in
-                gate.finish(.failure(.init("tunHelperUnavailable", "helper 尚未安裝／未獲系統批准或已失聯；接管結果須 reconcile")))
+            guard let remote = connection.remoteObjectProxyWithErrorHandler({ error in
+                let nsError = error as NSError
+                gate.finish(.failure(.init(
+                    "tunHelperUnavailable",
+                    "helper 尚未安裝／未獲系統批准或已失聯（\(nsError.domain) \(nsError.code)：\(nsError.localizedDescription)）；接管結果須 reconcile"
+                )))
             }) as? NativeTUNXPC else {
                 gate.finish(.failure(.init("tunHelperUnavailable", "正式 helper 不可用")))
                 return

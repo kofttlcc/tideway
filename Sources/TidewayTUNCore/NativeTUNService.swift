@@ -2375,14 +2375,32 @@ package final class NativeTUNServiceListener: NSObject, NSXPCListenerDelegate, @
     package func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
         let uid = connection.effectiveUserIdentifier
         let pid = connection.processIdentifier
-        guard uid != 0, pid > 0 else { return false }
+        guard uid != 0, pid > 0 else {
+            owner.diagnosticLog.record(
+                event: "xpc_accept",
+                outcome: "rejected",
+                code: "invalidPeerIdentity",
+                message: "rejected peer uid=\(uid) pid=\(pid)"
+            )
+            return false
+        }
         let path = contents.appendingPathComponent("XPCServices/NativeRuntimeAgent.xpc/Contents/MacOS/NativeRuntimeAgent")
         connection.setCodeSigningRequirement(agentRequirement)
-        guard (try? ProcessExecutionObservation.preflightPeer(
-            pid: pid,
-            expectedUID: uid,
-            expectedExecutable: path
-        )) != nil else { return false }
+        do {
+            try ProcessExecutionObservation.preflightPeer(
+                pid: pid,
+                expectedUID: uid,
+                expectedExecutable: path
+            )
+        } catch {
+            owner.diagnosticLog.record(
+                event: "xpc_accept",
+                outcome: "rejected",
+                code: "preflightPeerFailed",
+                message: "uid=\(uid) pid=\(pid) error=\(error)"
+            )
+            return false
+        }
 
         let peerID = UUID()
         let authenticator = TUNPeerAuthenticator(
@@ -2482,9 +2500,26 @@ package final class NativeTUNServiceEndpoint: NSObject, NativeTUNXPC, @unchecked
             return
         }
         Task {
-            guard !self.isInvalidated,
-                  let peer = try? await authenticator.ensureVerified(endpoint: self),
-                  !self.isInvalidated else {
+            guard !self.isInvalidated else {
+                connection?.invalidate()
+                reply(Data())
+                return
+            }
+            let peer: NativeTUNPeer
+            do {
+                peer = try await authenticator.ensureVerified(endpoint: self)
+            } catch {
+                owner.diagnosticLog.record(
+                    event: "xpc_verify_peer",
+                    outcome: "rejected",
+                    code: "peerAuthFailed",
+                    message: "command=\(request.command) error=\(error)"
+                )
+                connection?.invalidate()
+                reply(Data())
+                return
+            }
+            guard !self.isInvalidated else {
                 connection?.invalidate()
                 reply(Data())
                 return
@@ -2514,9 +2549,28 @@ package final class NativeTUNServiceEndpoint: NSObject, NativeTUNXPC, @unchecked
             return
         }
         Task {
-            guard !self.isInvalidated,
-                  let peer = try? await authenticator.ensureVerified(endpoint: self),
-                  !self.isInvalidated else {
+            guard !self.isInvalidated else {
+                Darwin.close(dupFD)
+                connection?.invalidate()
+                reply(false)
+                return
+            }
+            let peer: NativeTUNPeer
+            do {
+                peer = try await authenticator.ensureVerified(endpoint: self)
+            } catch {
+                owner.diagnosticLog.record(
+                    event: "xpc_verify_peer",
+                    outcome: "rejected",
+                    code: "peerAuthFailed",
+                    message: "command=registerOriginAgentSocket error=\(error)"
+                )
+                Darwin.close(dupFD)
+                connection?.invalidate()
+                reply(false)
+                return
+            }
+            guard !self.isInvalidated else {
                 Darwin.close(dupFD)
                 connection?.invalidate()
                 reply(false)

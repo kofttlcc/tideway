@@ -22,4 +22,19 @@ do {
         }
         service.resume()
     }
-}catch{FileHandle.standardError.write(Data(("NativeTUNHelper refused: "+String(describing:error)+"\n").utf8));exit(1)}
+}catch{
+    let message = "NativeTUNHelper refused: " + String(describing: error)
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+    if geteuid() == 0 {
+        var st = stat()
+        let statePath = NativeLocalInstallation.state.path
+        if lstat(statePath, &st) == 0,
+           (st.st_mode & S_IFMT) == S_IFDIR,
+           st.st_uid == 0,
+           (st.st_mode & 0o077) == 0 {
+            let log = NativeTUNBoundedDiagnosticLog(url: NativeLocalInstallation.state.appendingPathComponent("tun-helper-diagnostics.log"))
+            log.record(event: "startup", outcome: "refused", code: "helperStartupRefused", message: message)
+        }
+    }
+    exit(1)
+}
