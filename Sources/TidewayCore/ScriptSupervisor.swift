@@ -392,7 +392,7 @@ package final class ScriptSupervisor: Sendable {
                             break
                         }
                     }
-                    if !process.isRunning && result.status == "running" && buffer.isEmpty { result.status = "worker-exited" }
+                    if !process.isRunning && stdoutEOF && result.status == "running" { result.status = "worker-exited" }
                 }
             } catch {
                 result.status = "broker-interrupted"
