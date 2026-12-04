@@ -8,6 +8,8 @@ struct TidewayNetworkDNSPage: View {
 
     @SwiftUI.State private var dnsPreset: TidewayDNSPreset = .cloudflare
     @SwiftUI.State private var customDoHURL: String = ""
+    @SwiftUI.State private var directDNSPreset: TidewayDirectDNSPreset = .system
+    @SwiftUI.State private var customDirectDNSAddress: String = ""
     @SwiftUI.State private var fakeIPEnabled: Bool = false
     @SwiftUI.State private var fakeIPExclusionsText: String = ""
     @SwiftUI.State private var dnsStrategy: String = "prefer_ipv4"
@@ -90,7 +92,7 @@ struct TidewayNetworkDNSPage: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("上游加密 DNS")
                             .font(.subheadline.weight(.medium))
-                        Text("選擇預設 DoH 服務或系統原生 DNS")
+                        Text("供代理流量與預設未命中直連規則的網域解析使用（DoH 或系統原生 DNS）")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
@@ -112,6 +114,41 @@ struct TidewayNetworkDNSPage: View {
                             .foregroundColor(.secondary)
                         TextField("https://dns.example.com/dns-query", text: $customDoHURL)
                             .textFieldStyle(.roundedBorder)
+                    }
+                }
+
+                Divider()
+
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("直連本地 DNS")
+                            .font(.subheadline.weight(.medium))
+                        Text("供直連規則、直連模式與預設網域解析使用，避免直連流量誤走遠端 DoH")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Picker("直連本地 DNS", selection: $directDNSPreset) {
+                        ForEach(TidewayDirectDNSPreset.allCases) { preset in
+                            Text(preset.displayName).tag(preset)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(width: 250)
+                }
+
+                if directDNSPreset == .custom {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("自訂直連本地 DNS 位址")
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(.secondary)
+                        TextField("例如：223.5.5.5、192.168.1.1:53、tls://223.5.5.5 或 https://223.5.5.5/dns-query", text: $customDirectDNSAddress)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(.body, design: .monospaced))
+                        Text("支援純 IP／IP:埠（預設 UDP/53），以及 udp://、tcp://、tls://、https://、quic://、h3://、dhcp:// 格式。")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
                     }
                 }
 
@@ -477,8 +514,11 @@ struct TidewayNetworkDNSPage: View {
     }
 
     private var isDNSFormValid: Bool {
-        if dnsPreset == .custom {
-            return !customDoHURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if dnsPreset == .custom && customDoHURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return false
+        }
+        if directDNSPreset == .custom && customDirectDNSAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return false
         }
         return true
     }
@@ -487,6 +527,8 @@ struct TidewayNetworkDNSPage: View {
         let state = tideway.projection.networkDNS
         dnsPreset = state.dnsPreset
         customDoHURL = state.customDoHURL
+        directDNSPreset = state.directDNSPreset
+        customDirectDNSAddress = state.customDirectDNSAddress
         fakeIPEnabled = state.fakeIPEnabled
         fakeIPExclusionsText = state.fakeIPExcludeDomains.joined(separator: ", ")
         dnsStrategy = state.dnsStrategy
@@ -568,12 +610,19 @@ struct TidewayNetworkDNSPage: View {
             localValidationMessage = "選擇自訂 DoH 時請輸入伺服器 URL。"
             return
         }
+        let cleanDirectDNS = customDirectDNSAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        if directDNSPreset == .custom && cleanDirectDNS.isEmpty {
+            localValidationMessage = "選擇自訂直連本地 DNS 時請輸入伺服器位址。"
+            return
+        }
         localValidationMessage = nil
         let exclusions = parsedCommaOrNewlineList(fakeIPExclusionsText)
         Task {
             await tideway.saveDNSSettings(
                 preset: dnsPreset,
                 customDoHURL: cleanURL,
+                directPreset: directDNSPreset,
+                customDirectDNS: cleanDirectDNS,
                 fakeIP: fakeIPEnabled,
                 strategy: dnsStrategy,
                 hosts: hosts,

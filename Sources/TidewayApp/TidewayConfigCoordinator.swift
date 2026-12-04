@@ -1901,6 +1901,8 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
     func saveDNSSettings(
         preset: TidewayDNSPreset,
         customDoHURL: String,
+        directPreset: TidewayDirectDNSPreset = .system,
+        customDirectDNS: String = "",
         fakeIP: Bool,
         strategy: String,
         hosts: [TidewayHostMapping],
@@ -1912,6 +1914,8 @@ final class TidewayConfigCoordinator: ObservableObject, CustomReflectable, Custo
                 workspace.editor,
                 preset: preset,
                 customDoHURL: customDoHURL,
+                directPreset: directPreset,
+                customDirectDNS: customDirectDNS,
                 fakeIP: fakeIP,
                 strategy: strategy,
                 hosts: hosts,

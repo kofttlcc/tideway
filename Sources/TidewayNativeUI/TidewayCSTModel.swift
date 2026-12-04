@@ -366,6 +366,39 @@ package enum TidewayDNSPreset: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+package enum TidewayDirectDNSPreset: String, CaseIterable, Identifiable, Sendable {
+    case system
+    case alidnsUDP = "alidns-udp"
+    case dnspodUDP = "dnspod-udp"
+    case alidnsDoH = "alidns-doh"
+    case dnspodDoH = "dnspod-doh"
+    case custom
+
+    package var id: String { rawValue }
+
+    package var displayName: String {
+        switch self {
+        case .system: return "系統預設 DNS (自動)"
+        case .alidnsUDP: return "阿里雲 223.5.5.5 (UDP)"
+        case .dnspodUDP: return "騰訊 DNSPod 119.29.29.29 (UDP)"
+        case .alidnsDoH: return "阿里雲 223.5.5.5 (DoH)"
+        case .dnspodDoH: return "騰訊 DNSPod 1.12.12.12 (DoH)"
+        case .custom: return "自訂本地 DNS 位址"
+        }
+    }
+
+    var addressSpec: String? {
+        switch self {
+        case .system: return nil
+        case .alidnsUDP: return "223.5.5.5"
+        case .dnspodUDP: return "119.29.29.29"
+        case .alidnsDoH: return "https://223.5.5.5/dns-query"
+        case .dnspodDoH: return "https://1.12.12.12/dns-query"
+        case .custom: return nil
+        }
+    }
+}
+
 package struct TidewayHostMapping: Identifiable, Equatable, Sendable {
     package var id: String { domain }
     package var domain: String
@@ -392,6 +425,8 @@ package struct TidewayDNSNetworkState: Equatable, Sendable {
     package var defaultOutboundMode: String = "Rule"
     package var dnsPreset: TidewayDNSPreset = .cloudflare
     package var customDoHURL: String = ""
+    package var directDNSPreset: TidewayDirectDNSPreset = .system
+    package var customDirectDNSAddress: String = ""
     package var fakeIPEnabled: Bool = false
     package var fakeIPExcludeDomains: [String] = []
     package var dnsStrategy: String = "prefer_ipv4"
@@ -545,7 +580,9 @@ package enum TidewayCSTModel {
             let finalTag = (dns["final"] as? String) ?? "system"
             if finalTag == "system" {
                 netDNS.dnsPreset = .systemOnly
-            } else if let remote = servers.first(where: { ($0["tag"] as? String) == finalTag }) ?? servers.first(where: { ($0["type"] as? String) == "https" }) {
+            } else if let remote = servers.first(where: { ($0["tag"] as? String) == finalTag && ($0["tag"] as? String) != "direct-dns" })
+                        ?? servers.first(where: { ($0["tag"] as? String) == "remote-dns" })
+                        ?? servers.first(where: { ($0["type"] as? String) == "https" && ($0["tag"] as? String) != "direct-dns" }) {
                 let type = remote["type"] as? String ?? ""
                 if type == "https", let server = remote["server"] as? String, !server.isEmpty {
                     let port = intValue(remote["server_port"]) ?? 443
@@ -568,6 +605,15 @@ package enum TidewayCSTModel {
                 } else if type == "local" {
                     netDNS.dnsPreset = .systemOnly
                 }
+            }
+
+            if let directServer = servers.first(where: { ($0["tag"] as? String) == "direct-dns" }) {
+                let parsedDirect = inspectDirectDNSServer(directServer)
+                netDNS.directDNSPreset = parsedDirect.preset
+                netDNS.customDirectDNSAddress = parsedDirect.customAddress
+            } else {
+                netDNS.directDNSPreset = .system
+                netDNS.customDirectDNSAddress = ""
             }
         }
         if let route = root["route"] as? [String: Any] {
@@ -1153,10 +1199,501 @@ package enum TidewayCSTModel {
 
     // MARK: - DNS Settings
 
+    private static let dnsSafeDirectRuleMatchKeys: Set<String> = [
+        "clash_mode", "domain", "domain_suffix", "domain_keyword", "domain_regex", "rule_set"
+    ]
+
+    private static let directRouteIgnoredActionKeys: Set<String> = [
+        "action", "outbound", "invert", "override_address", "override_port",
+        "sniffer", "timeout", "strategy", "disable_cache", "rewrite_ttl",
+        "client_subnet", "server", "method", "no_drop"
+    ]
+
+    private static let dnsDomainRuleKeys: Set<String> = [
+        "domain", "domain_suffix", "domain_keyword", "domain_regex"
+    ]
+
+    private static func inspectDirectDNSServer(_ serverObj: [String: Any]) -> (preset: TidewayDirectDNSPreset, customAddress: String) {
+        let type = ((serverObj["type"] as? String) ?? "").lowercased()
+        switch type {
+        case "local":
+            return (.system, "")
+        case "dhcp":
+            let iface = ((serverObj["interface"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return (.custom, iface.isEmpty ? "dhcp://auto" : "dhcp://\(iface)")
+        case "udp":
+            let host = (serverObj["server"] as? String) ?? ""
+            guard !host.isEmpty else { return (.system, "") }
+            let port = intValue(serverObj["server_port"]) ?? 53
+            if port == 53 && host == "223.5.5.5" {
+                return (.alidnsUDP, "")
+            }
+            if port == 53 && host == "119.29.29.29" {
+                return (.dnspodUDP, "")
+            }
+            let isV6 = host.contains(":")
+            if port == 53 {
+                return (.custom, isPlainIPLiteral(host) ? host : "udp://\(host)")
+            }
+            let formatted = isV6 ? "[\(host)]:\(port)" : "\(host):\(port)"
+            return (.custom, isPlainIPLiteral(host) ? formatted : "udp://\(formatted)")
+        case "tcp":
+            let host = (serverObj["server"] as? String) ?? ""
+            guard !host.isEmpty else { return (.system, "") }
+            let port = intValue(serverObj["server_port"]) ?? 53
+            let hostPart = host.contains(":") ? "[\(host)]" : host
+            return (.custom, port == 53 ? "tcp://\(hostPart)" : "tcp://\(hostPart):\(port)")
+        case "tls", "quic":
+            let host = (serverObj["server"] as? String) ?? ""
+            guard !host.isEmpty else { return (.system, "") }
+            let port = intValue(serverObj["server_port"]) ?? 853
+            let hostPart = host.contains(":") ? "[\(host)]" : host
+            return (.custom, port == 853 ? "\(type)://\(hostPart)" : "\(type)://\(hostPart):\(port)")
+        case "https", "h3":
+            let host = (serverObj["server"] as? String) ?? ""
+            guard !host.isEmpty else { return (.system, "") }
+            let port = intValue(serverObj["server_port"]) ?? 443
+            let rawPath = (serverObj["path"] as? String) ?? "/dns-query"
+            let path = rawPath.hasPrefix("/") ? rawPath : "/" + rawPath
+            if type == "https" && port == 443 && path == "/dns-query" {
+                if host == "223.5.5.5" { return (.alidnsDoH, "") }
+                if host == "1.12.12.12" { return (.dnspodDoH, "") }
+            }
+            let hostPart = host.contains(":") ? "[\(host)]" : host
+            let rebuilt = port == 443 ? "\(type)://\(hostPart)\(path)" : "\(type)://\(hostPart):\(port)\(path)"
+            return (.custom, rebuilt)
+        default:
+            return (.system, "")
+        }
+    }
+
+    private static func parseDirectDNSAddress(_ raw: String) throws -> (server: [String: Any]?, isIPLiteralHost: Bool) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains(where: \.isWhitespace), !trimmed.utf8.contains(0) else {
+            throw NativeUIFailure.catalog("直連本地 DNS 位址不可為空或包含空白／控制字元")
+        }
+        let lowered = trimmed.lowercased()
+        if lowered == "system" || lowered == "local" {
+            return (nil, false)
+        }
+
+        if trimmed.contains("://") {
+            guard let url = URL(string: trimmed),
+                  let scheme = url.scheme?.lowercased(),
+                  url.user == nil,
+                  url.password == nil else {
+                throw NativeUIFailure.catalog("直連本地 DNS 位址「\(trimmed)」格式無效")
+            }
+            if scheme == "dhcp" {
+                let iface = (url.host ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                var obj: [String: Any] = ["type": "dhcp", "tag": "direct-dns"]
+                if !iface.isEmpty && iface.lowercased() != "auto" {
+                    obj["interface"] = iface
+                }
+                return (obj, true)
+            }
+            guard ["udp", "tcp", "tls", "quic", "https", "h3"].contains(scheme) else {
+                throw NativeUIFailure.catalog("直連本地 DNS 僅支援純 IP／IP:埠，以及 udp://、tcp://、tls://、https://、quic://、h3://、dhcp:// 格式")
+            }
+            guard let rawHost = url.host, !rawHost.isEmpty else {
+                throw NativeUIFailure.catalog("直連本地 DNS 缺少有效主機位址：「\(trimmed)」")
+            }
+            let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            guard !host.isEmpty else {
+                throw NativeUIFailure.catalog("直連本地 DNS 缺少有效主機位址：「\(trimmed)」")
+            }
+            let defaultPort: Int
+            switch scheme {
+            case "udp", "tcp": defaultPort = 53
+            case "tls", "quic": defaultPort = 853
+            default: defaultPort = 443
+            }
+            let port = url.port ?? defaultPort
+            guard (1...65535).contains(port) else {
+                throw NativeUIFailure.catalog("直連本地 DNS 連接埠必須介於 1 到 65535 之間")
+            }
+            let hostIsIP = isPlainIPLiteral(host)
+            var server: [String: Any] = [
+                "type": scheme,
+                "tag": "direct-dns",
+                "server": host,
+                "server_port": port
+            ]
+            if scheme == "https" || scheme == "h3" {
+                var path = url.path.isEmpty ? "/dns-query" : url.path
+                if let query = url.query, !query.isEmpty {
+                    path += "?" + query
+                }
+                server["path"] = path
+                server["tls"] = ["enabled": true, "server_name": host]
+            } else if scheme == "tls" || scheme == "quic" {
+                server["tls"] = ["enabled": true, "server_name": host]
+            }
+            if !hostIsIP {
+                server["domain_resolver"] = "system"
+            }
+            return (server, hostIsIP)
+        }
+
+        // Bare IP literal (IPv4 or IPv6) -> UDP/53
+        if isPlainIPLiteral(trimmed) {
+            return (["type": "udp", "tag": "direct-dns", "server": trimmed, "server_port": 53], true)
+        }
+
+        // Bracketed IPv6 with optional :port -> UDP
+        if trimmed.hasPrefix("["), let closeIdx = trimmed.firstIndex(of: "]") {
+            let ip = String(trimmed[trimmed.index(after: trimmed.startIndex)..<closeIdx])
+            guard isPlainIPLiteral(ip), ip.contains(":") else {
+                throw NativeUIFailure.catalog("直連本地 DNS IPv6 位址格式無效：「\(trimmed)」")
+            }
+            let rest = trimmed[trimmed.index(after: closeIdx)...]
+            if rest.isEmpty {
+                return (["type": "udp", "tag": "direct-dns", "server": ip, "server_port": 53], true)
+            }
+            guard rest.hasPrefix(":") else {
+                throw NativeUIFailure.catalog("直連本地 DNS 位址格式無效：「\(trimmed)」")
+            }
+            let portStr = String(rest.dropFirst())
+            guard !portStr.isEmpty, portStr.allSatisfy({ $0 >= "0" && $0 <= "9" }),
+                  let port = Int(portStr), (1...65535).contains(port) else {
+                throw NativeUIFailure.catalog("直連本地 DNS 連接埠必須介於 1 到 65535 之間")
+            }
+            return (["type": "udp", "tag": "direct-dns", "server": ip, "server_port": port], true)
+        }
+
+        // Bare IPv4:port -> UDP
+        if let colonIdx = trimmed.lastIndex(of: ":") {
+            let ipPart = String(trimmed[..<colonIdx])
+            let portStr = String(trimmed[trimmed.index(after: colonIdx)...])
+            var addr4 = in_addr()
+            if ipPart.withCString({ inet_pton(AF_INET, $0, &addr4) }) == 1 {
+                guard !portStr.isEmpty, portStr.allSatisfy({ $0 >= "0" && $0 <= "9" }),
+                      let port = Int(portStr), (1...65535).contains(port) else {
+                    throw NativeUIFailure.catalog("直連本地 DNS 連接埠必須介於 1 到 65535 之間")
+                }
+                return (["type": "udp", "tag": "direct-dns", "server": ipPart, "server_port": port], true)
+            }
+        }
+
+        throw NativeUIFailure.catalog("直連本地 DNS 位址「\(trimmed)」格式無效；請輸入有效 IP／IP:埠，或加上協定前綴（例如 udp://、tls://、https://）")
+    }
+
+    private static func buildDirectDNSServer(
+        preset: TidewayDirectDNSPreset,
+        customAddress: String
+    ) throws -> (server: [String: Any]?, isIPLiteralHost: Bool) {
+        switch preset {
+        case .system:
+            return (nil, false)
+        case .custom:
+            let trimmed = customAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                throw NativeUIFailure.catalog("請輸入自訂直連本地 DNS 位址")
+            }
+            return try parseDirectDNSAddress(trimmed)
+        default:
+            guard let spec = preset.addressSpec else {
+                return (nil, false)
+            }
+            return try parseDirectDNSAddress(spec)
+        }
+    }
+
+    private static func looksLikePureIPRuleSetIdentifier(_ raw: String) -> Bool {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        if lower.contains("geosite") { return false }
+        let markers = [
+            "geoip", "ipcidr", "ip-cidr", "ip_cidr", "cnip", "chnip",
+            "cn-ip", "cn_ip", "lan-ip", "lan_ip", "private-ip", "private_ip",
+            "ipv4", "ipv6", "/ip/", "ip-only", "ip_only"
+        ]
+        if markers.contains(where: { lower.contains($0) }) {
+            return true
+        }
+        let stem: String
+        if let last = lower.split(separator: "/").last {
+            stem = String(last)
+                .replacingOccurrences(of: ".srs", with: "")
+                .replacingOccurrences(of: ".json", with: "")
+                .replacingOccurrences(of: ".list", with: "")
+                .replacingOccurrences(of: ".txt", with: "")
+        } else {
+            stem = lower
+        }
+        return stem == "ip" || stem == "asn" || stem.hasSuffix("-ip") || stem.hasSuffix("_ip")
+            || stem.hasSuffix("-asn") || stem.hasSuffix("_asn")
+    }
+
+    private static func rulesContainDomainMatch(_ rules: [[String: Any]]) -> Bool {
+        for rule in rules {
+            for key in dnsDomainRuleKeys where rule[key] != nil {
+                return true
+            }
+            if let nested = rule["rules"] as? [[String: Any]], rulesContainDomainMatch(nested) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isDNSSafeRuleSet(
+        tag: String,
+        ruleSetMap: [String: [String: Any]],
+        workDirectory: String?
+    ) -> Bool {
+        guard let def = ruleSetMap[tag] else {
+            return false
+        }
+        let type = ((def["type"] as? String) ?? "remote").lowercased()
+        if type == "inline" {
+            let inlineRules = def["rules"] as? [[String: Any]] ?? []
+            return rulesContainDomainMatch(inlineRules)
+        }
+        if type == "local" {
+            let format = ((def["format"] as? String) ?? "binary").lowercased()
+            let rawPath = (def["path"] as? String) ?? ""
+            if format == "source", !rawPath.isEmpty {
+                let candidateURL: URL
+                if rawPath.hasPrefix("/") {
+                    candidateURL = URL(fileURLWithPath: rawPath)
+                } else if let workDirectory, !workDirectory.isEmpty {
+                    candidateURL = URL(fileURLWithPath: workDirectory, isDirectory: true).appendingPathComponent(rawPath)
+                } else {
+                    candidateURL = URL(fileURLWithPath: rawPath)
+                }
+                if let data = try? Data(contentsOf: candidateURL),
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let sourceRules = obj["rules"] as? [[String: Any]] {
+                    return rulesContainDomainMatch(sourceRules)
+                }
+            }
+            if looksLikePureIPRuleSetIdentifier(tag) || looksLikePureIPRuleSetIdentifier(rawPath) {
+                return false
+            }
+            return true
+        }
+        // Remote rule_set
+        let url = (def["url"] as? String) ?? ""
+        if looksLikePureIPRuleSetIdentifier(tag) || looksLikePureIPRuleSetIdentifier(url) {
+            return false
+        }
+        return true
+    }
+
+    private static func buildDirectDNSRuleMatch(
+        from routeRule: [String: Any],
+        isTopLevel: Bool,
+        directTag: String,
+        ruleSetMap: [String: [String: Any]],
+        workDirectory: String?
+    ) -> [String: Any]? {
+        let isInverted = (routeRule["invert"] as? Bool) == true
+        if (routeRule["type"] as? String)?.lowercased() == "logical" {
+            let allowedLogicalKeys: Set<String> = isTopLevel
+                ? Set(["type", "mode", "rules"]).union(directRouteIgnoredActionKeys)
+                : Set(["type", "mode", "rules", "invert"])
+            guard Set(routeRule.keys).isSubset(of: allowedLogicalKeys),
+                  let mode = (routeRule["mode"] as? String)?.lowercased(),
+                  ["and", "or"].contains(mode),
+                  let subRules = routeRule["rules"] as? [[String: Any]],
+                  !subRules.isEmpty else {
+                return nil
+            }
+            var convertedSubs: [[String: Any]] = []
+            for sub in subRules {
+                if let converted = buildDirectDNSRuleMatch(
+                    from: sub,
+                    isTopLevel: false,
+                    directTag: directTag,
+                    ruleSetMap: ruleSetMap,
+                    workDirectory: workDirectory
+                ) {
+                    convertedSubs.append(converted)
+                } else if mode == "and" || isInverted {
+                    return nil
+                }
+            }
+            guard !convertedSubs.isEmpty else { return nil }
+            var result: [String: Any]
+            if convertedSubs.count == 1 && !isInverted {
+                result = convertedSubs[0]
+            } else {
+                result = [
+                    "type": "logical",
+                    "mode": mode,
+                    "rules": convertedSubs
+                ]
+                if isInverted {
+                    result["invert"] = true
+                }
+            }
+            if isTopLevel {
+                result["action"] = "route"
+                result["server"] = directTag
+            }
+            return result
+        }
+
+        let allowedKeys = isTopLevel
+            ? dnsSafeDirectRuleMatchKeys.union(directRouteIgnoredActionKeys)
+            : dnsSafeDirectRuleMatchKeys.union(["invert"])
+        guard Set(routeRule.keys).isSubset(of: allowedKeys) else {
+            return nil
+        }
+
+        var result: [String: Any] = [:]
+        var hasNonRuleSetMatch = false
+        for key in ["clash_mode", "domain", "domain_suffix", "domain_keyword", "domain_regex"] {
+            if let value = routeRule[key] {
+                if let arr = value as? [Any], arr.isEmpty { continue }
+                if let s = value as? String, s.isEmpty { continue }
+                result[key] = value
+                hasNonRuleSetMatch = true
+            }
+        }
+        if let rawRuleSet = routeRule["rule_set"] {
+            let tags = stringArray(rawRuleSet)
+            guard !tags.isEmpty else { return nil }
+            let safeTags = tags.filter {
+                isDNSSafeRuleSet(tag: $0, ruleSetMap: ruleSetMap, workDirectory: workDirectory)
+            }
+            if safeTags.count != tags.count && (isInverted || hasNonRuleSetMatch) {
+                return nil
+            }
+            guard !safeTags.isEmpty else { return nil }
+            result["rule_set"] = safeTags
+        }
+
+        guard !result.isEmpty else { return nil }
+        if isInverted {
+            result["invert"] = true
+        }
+        if isTopLevel {
+            result["action"] = "route"
+            result["server"] = directTag
+        }
+        return result
+    }
+
+    private static func deriveManagedDirectDNSRules(
+        root: [String: Any],
+        directTag: String,
+        ensureClashDirectRule: Bool,
+        workDirectory: String?
+    ) -> [[String: Any]] {
+        let outbounds = root["outbounds"] as? [[String: Any]] ?? []
+        var directTags = Set<String>()
+        for ob in outbounds {
+            if (ob["type"] as? String)?.lowercased() == "direct",
+               let tag = ob["tag"] as? String, !tag.isEmpty {
+                directTags.insert(tag)
+            }
+        }
+        if directTags.isEmpty {
+            directTags.insert("DIRECT")
+        }
+
+        let route = root["route"] as? [String: Any] ?? [:]
+        let ruleSets = route["rule_set"] as? [[String: Any]] ?? []
+        var ruleSetMap: [String: [String: Any]] = [:]
+        for item in ruleSets {
+            if let tag = item["tag"] as? String, !tag.isEmpty {
+                ruleSetMap[tag] = item
+            }
+        }
+
+        let routeRules = route["rules"] as? [[String: Any]] ?? []
+        var derived: [[String: Any]] = []
+        var hasClashDirect = false
+
+        for rule in routeRules {
+            let action = ((rule["action"] as? String) ?? "route").lowercased()
+            guard action == "route",
+                  let outbound = rule["outbound"] as? String,
+                  directTags.contains(outbound) else {
+                continue
+            }
+            guard let candidate = buildDirectDNSRuleMatch(
+                from: rule,
+                isTopLevel: true,
+                directTag: directTag,
+                ruleSetMap: ruleSetMap,
+                workDirectory: workDirectory
+            ) else {
+                continue
+            }
+            if (candidate["clash_mode"] as? String)?.lowercased() == "direct" {
+                hasClashDirect = true
+            }
+            if !derived.contains(where: { jsonValuesEqual($0, candidate) }) {
+                derived.append(candidate)
+            }
+        }
+
+        if ensureClashDirectRule && !hasClashDirect {
+            let clashDirect: [String: Any] = [
+                "clash_mode": "Direct",
+                "action": "route",
+                "server": directTag
+            ]
+            derived.insert(clashDirect, at: 0)
+        }
+        return derived
+    }
+
+    private static func spliceManagedDirectDNSRules(
+        existingRules: [[String: Any]],
+        derivedDirectRules: [[String: Any]]
+    ) -> [[String: Any]] {
+        var hostsRules: [[String: Any]] = []
+        var userRules: [[String: Any]] = []
+        var fakeIPRules: [[String: Any]] = []
+
+        for rule in existingRules {
+            let server = (rule["server"] as? String) ?? ""
+            if server == "tideway-hosts" {
+                hostsRules.append(rule)
+            } else if server == "fakeip-dns" {
+                fakeIPRules.append(rule)
+            } else if server == "direct-dns" {
+                continue
+            } else {
+                userRules.append(rule)
+            }
+        }
+
+        return hostsRules + userRules + derivedDirectRules + fakeIPRules
+    }
+
+    package static func syncDirectDNSRulesIfManaged(_ editor: NativeEditorController) async throws {
+        guard let root = decodeObject(editor, pointer: ""),
+              let dns = root["dns"] as? [String: Any],
+              let servers = dns["servers"] as? [[String: Any]],
+              let directServer = servers.first(where: { ($0["tag"] as? String) == "direct-dns" }) else {
+            return
+        }
+        let isExplicitNonLocal = ((directServer["type"] as? String) ?? "").lowercased() != "local"
+        let derived = deriveManagedDirectDNSRules(
+            root: root,
+            directTag: "direct-dns",
+            ensureClashDirectRule: isExplicitNonLocal,
+            workDirectory: editor.metadata?.workDirectory
+        )
+        let currentRules = decodeArray(editor, pointer: "/dns/rules") ?? []
+        let nextRules = spliceManagedDirectDNSRules(existingRules: currentRules, derivedDirectRules: derived)
+        guard !jsonValuesEqual(currentRules, nextRules) else {
+            return
+        }
+        try await patchObject(editor, pointer: "/dns", updates: [("rules", nextRules)], removals: [])
+    }
+
     package static func applyDNSSettings(
         _ editor: NativeEditorController,
         preset: TidewayDNSPreset,
         customDoHURL: String,
+        directPreset: TidewayDirectDNSPreset = .system,
+        customDirectDNS: String = "",
         fakeIP: Bool,
         strategy: String,
         hosts: [TidewayHostMapping],
@@ -1164,6 +1701,8 @@ package enum TidewayCSTModel {
     ) async throws {
         let validStrategies = ["prefer_ipv4", "prefer_ipv6", "ipv4_only", "ipv6_only"]
         let finalStrategy = validStrategies.contains(strategy) ? strategy : "prefer_ipv4"
+
+        let parsedDirect = try buildDirectDNSServer(preset: directPreset, customAddress: customDirectDNS)
 
         let dohURLString: String?
         switch preset {
@@ -1206,7 +1745,7 @@ package enum TidewayCSTModel {
                 ]
             ]
             if !isIPLiteral(host) {
-                server["domain_resolver"] = "system"
+                server["domain_resolver"] = (parsedDirect.server != nil && parsedDirect.isIPLiteralHost) ? "direct-dns" : "system"
             }
             remoteServerObject = server
         }
@@ -1225,14 +1764,66 @@ package enum TidewayCSTModel {
             }
         }
 
+        var normalizedExclusions: [String] = []
+        var seenExclusionSet = Set<String>()
+        for rawDomain in fakeIPExclusions {
+            var d = rawDomain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if d.hasPrefix("*.") { d = String(d.dropFirst(2)) }
+            if d.hasPrefix("+.") { d = String(d.dropFirst(2)) }
+            while d.hasPrefix(".") { d.removeFirst() }
+            while d.hasSuffix(".") { d.removeLast() }
+            guard !d.isEmpty else { continue }
+            guard !d.contains(where: \.isWhitespace), !d.contains("/") else {
+                throw NativeUIFailure.catalog("Fake-IP 排除網域格式無效：「\(rawDomain)」")
+            }
+            if seenExclusionSet.insert(d).inserted {
+                normalizedExclusions.append(d)
+            }
+        }
+
         try await ensureBaseScaffolding(editor)
 
-        // Update /dns/servers preserving unknown user servers while managing system, remote-dns, fakeip-dns, tideway-hosts
+        let rootSnapshot = decodeObject(editor, pointer: "") ?? [:]
+        let derivedDirectRules: [[String: Any]]
+        let effectiveDirectServerObject: [String: Any]?
+        if let explicitDirect = parsedDirect.server {
+            effectiveDirectServerObject = explicitDirect
+            derivedDirectRules = deriveManagedDirectDNSRules(
+                root: rootSnapshot,
+                directTag: "direct-dns",
+                ensureClashDirectRule: true,
+                workDirectory: editor.metadata?.workDirectory
+            )
+        } else if remoteServerObject != nil {
+            let candidateRules = deriveManagedDirectDNSRules(
+                root: rootSnapshot,
+                directTag: "direct-dns",
+                ensureClashDirectRule: false,
+                workDirectory: editor.metadata?.workDirectory
+            )
+            if !candidateRules.isEmpty {
+                effectiveDirectServerObject = ["type": "local", "tag": "direct-dns"]
+                derivedDirectRules = candidateRules
+            } else {
+                effectiveDirectServerObject = nil
+                derivedDirectRules = []
+            }
+        } else {
+            effectiveDirectServerObject = nil
+            derivedDirectRules = []
+        }
+
+        let directResolverTag = parsedDirect.server != nil ? "direct-dns" : "system"
+
+        // Update /dns/servers preserving unknown user servers while managing system, direct-dns, remote-dns, fakeip-dns, tideway-hosts
         var currentServers = decodeArray(editor, pointer: "/dns/servers") ?? []
-        let managedTags: Set<String> = ["remote-dns", "fakeip-dns", "tideway-hosts"]
+        let managedTags: Set<String> = ["direct-dns", "remote-dns", "fakeip-dns", "tideway-hosts"]
         currentServers.removeAll { managedTags.contains(($0["tag"] as? String) ?? "") }
         if !currentServers.contains(where: { ($0["tag"] as? String) == "system" }) {
             currentServers.insert(["type": "local", "tag": "system"], at: 0)
+        }
+        if let effectiveDirectServerObject {
+            currentServers.append(effectiveDirectServerObject)
         }
         if let remoteServerObject {
             currentServers.append(remoteServerObject)
@@ -1257,7 +1848,7 @@ package enum TidewayCSTModel {
         var currentDNSRules = decodeArray(editor, pointer: "/dns/rules") ?? []
         currentDNSRules.removeAll { rule in
             let s = (rule["server"] as? String) ?? ""
-            return s == "fakeip-dns" || s == "tideway-hosts"
+            return s == "fakeip-dns" || s == "tideway-hosts" || s == "direct-dns"
         }
         if !predefinedHosts.isEmpty {
             let hostsRule: [String: Any] = [
@@ -1267,21 +1858,8 @@ package enum TidewayCSTModel {
             ]
             currentDNSRules.insert(hostsRule, at: 0)
         }
-        var normalizedExclusions: [String] = []
-        var seenExclusionSet = Set<String>()
-        for rawDomain in fakeIPExclusions {
-            var d = rawDomain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if d.hasPrefix("*.") { d = String(d.dropFirst(2)) }
-            if d.hasPrefix("+.") { d = String(d.dropFirst(2)) }
-            while d.hasPrefix(".") { d.removeFirst() }
-            while d.hasSuffix(".") { d.removeLast() }
-            guard !d.isEmpty else { continue }
-            guard !d.contains(where: \.isWhitespace), !d.contains("/") else {
-                throw NativeUIFailure.catalog("Fake-IP 排除網域格式無效：「\(rawDomain)」")
-            }
-            if seenExclusionSet.insert(d).inserted {
-                normalizedExclusions.append(d)
-            }
+        if !derivedDirectRules.isEmpty {
+            currentDNSRules.append(contentsOf: derivedDirectRules)
         }
 
         if fakeIP {
@@ -1327,6 +1905,43 @@ package enum TidewayCSTModel {
         }
 
         try await patchObject(editor, pointer: "/dns", updates: updates, removals: removals)
+
+        // Ensure direct outbounds resolve domains via the configured direct local DNS instead of remote DoH.
+        if let outbounds = decodeArray(editor, pointer: "/outbounds") {
+            let managedResolverTags: Set<String> = ["system", "direct-dns", "remote-dns"]
+            for (idx, ob) in outbounds.enumerated() {
+                guard (ob["type"] as? String)?.lowercased() == "direct" else { continue }
+                let existingResolver = ob["domain_resolver"]
+                if existingResolver == nil {
+                    try await patchObject(editor, pointer: "/outbounds/\(idx)", updates: [("domain_resolver", directResolverTag)], removals: [])
+                } else if let s = existingResolver as? String, managedResolverTags.contains(s), s != directResolverTag {
+                    try await patchObject(editor, pointer: "/outbounds/\(idx)", updates: [("domain_resolver", directResolverTag)], removals: [])
+                } else if var obj = existingResolver as? [String: Any],
+                          let s = obj["server"] as? String,
+                          managedResolverTags.contains(s),
+                          s != directResolverTag {
+                    obj["server"] = directResolverTag
+                    try await patchObject(editor, pointer: "/outbounds/\(idx)", updates: [("domain_resolver", obj)], removals: [])
+                }
+            }
+        }
+
+        // Ensure route.default_domain_resolver uses direct local DNS when unset or pointing to a managed DNS tag.
+        if let route = decodeObject(editor, pointer: "/route") {
+            let managedResolverTags: Set<String> = ["system", "direct-dns", "remote-dns"]
+            let existingDefault = route["default_domain_resolver"]
+            if existingDefault == nil {
+                try await patchObject(editor, pointer: "/route", updates: [("default_domain_resolver", directResolverTag)], removals: [])
+            } else if let s = existingDefault as? String, managedResolverTags.contains(s), s != directResolverTag {
+                try await patchObject(editor, pointer: "/route", updates: [("default_domain_resolver", directResolverTag)], removals: [])
+            } else if var obj = existingDefault as? [String: Any],
+                      let s = obj["server"] as? String,
+                      managedResolverTags.contains(s),
+                      s != directResolverTag {
+                obj["server"] = directResolverTag
+                try await patchObject(editor, pointer: "/route", updates: [("default_domain_resolver", obj)], removals: [])
+            }
+        }
     }
 
     // MARK: - Proxy Nodes & Endpoints
@@ -2087,6 +2702,7 @@ package enum TidewayCSTModel {
             let rulesRef = try editor.unique("/route/rules")
             try await commitStep(editor, edits: [.insertElement(parent: rulesRef, token: try objectToken(newRule), beforeIndex: resolvedInsertBeforeIndex)])
         }
+        try await syncDirectDNSRulesIfManaged(editor)
     }
 
     package static func updateRuleTarget(_ editor: NativeEditorController, index: Int, targetPolicy: String) async throws {
@@ -2100,6 +2716,7 @@ package enum TidewayCSTModel {
         let isReject = target.uppercased() == "REJECT"
         let actionResult = try buildRuleActionMembers(actionKind: isReject ? "reject" : "route", targetPolicy: target)
         try await patchObject(editor, pointer: "/route/rules/\(index)", updates: actionResult.updates, removals: actionResult.removals)
+        try await syncDirectDNSRulesIfManaged(editor)
     }
 
     package static func moveRule(_ editor: NativeEditorController, fromIndex: Int, toIndex: Int) async throws {
@@ -2111,6 +2728,7 @@ package enum TidewayCSTModel {
         guard fromIndex != toIndex else { return }
         let elementRef = try editor.unique("/route/rules/\(fromIndex)")
         try await commitStep(editor, edits: [.moveElement(elementRef, toIndexAfterRemoval: toIndex)])
+        try await syncDirectDNSRulesIfManaged(editor)
     }
 
     package static func deleteRule(_ editor: NativeEditorController, index: Int) async throws {
@@ -2119,6 +2737,7 @@ package enum TidewayCSTModel {
         }
         let elementRef = try editor.unique("/route/rules/\(index)")
         try await commitStep(editor, edits: [.removeElement(elementRef)])
+        try await syncDirectDNSRulesIfManaged(editor)
     }
 
     package static func setFinalOutbound(_ editor: NativeEditorController, target: String) async throws {
@@ -2195,6 +2814,7 @@ package enum TidewayCSTModel {
             let arrayRef = try editor.unique("/route/rule_set")
             try await commitStep(editor, edits: [.insertElement(parent: arrayRef, token: try objectToken(obj), beforeIndex: nil)])
         }
+        try await syncDirectDNSRulesIfManaged(editor)
     }
 
     package static func deleteRuleSet(_ editor: NativeEditorController, tag: String) async throws {
@@ -2210,6 +2830,7 @@ package enum TidewayCSTModel {
         // Remove references in /route/rules and /dns/rules (including nested logical rules) so sing-box config remains valid
         _ = try await cleanDeletedRuleSetInRuleArray(editor, arrayPointer: "/route/rules", removedTag: trimmed)
         _ = try await cleanDeletedRuleSetInRuleArray(editor, arrayPointer: "/dns/rules", removedTag: trimmed)
+        try await syncDirectDNSRulesIfManaged(editor)
     }
 
     private static func ruleHasRemainingMatchConditions(

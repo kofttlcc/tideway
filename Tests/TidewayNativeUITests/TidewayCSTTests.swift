@@ -653,6 +653,240 @@ struct TidewayCSTTests {
         #expect(projection2.networkDNS.hosts.isEmpty)
     }
 
+    @Test("Direct local DNS presets, custom formats, direct-rule auto-sync, pure-IP filtering, and sing-box check")
+    @MainActor
+    func directLocalDNSConfigAndRuleSync() async throws {
+        func runCoreChecks(label: String, data: Data, dir: URL) throws {
+            let cfgFile = dir.appendingPathComponent("\(label).json")
+            try data.write(to: cfgFile)
+            for (name, binName, args) in [
+                ("sing-box", "sing-box", ["check", "-c", cfgFile.path]),
+                ("NativeCoreWorker", "NativeCoreWorker", ["--mode", "check", "--config", cfgFile.path])
+            ] {
+                let proc = Process()
+                proc.executableURL = TidewayCSTTestHarness.repoRoot.appendingPathComponent("Vendor/tideway-core-1.14.2/\(binName)")
+                proc.arguments = args
+                let errPipe = Pipe()
+                proc.standardError = errPipe
+                proc.standardOutput = Pipe()
+                try proc.run()
+                proc.waitUntilExit()
+                let errText = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                #expect(proc.terminationStatus == 0, "\(name) failed for \(label): \(errText)")
+            }
+        }
+
+        let initialJSONC = """
+        {
+          "log": { "level": "info" },
+          "outbounds": [
+            { "type": "direct", "tag": "DIRECT" },
+            { "type": "selector", "tag": "Proxy", "outbounds": ["DIRECT"], "default": "DIRECT" }
+          ],
+          "dns": {
+            "servers": [
+              { "type": "local", "tag": "system" },
+              { "type": "https", "tag": "remote-dns", "server": "1.1.1.1", "server_port": 443, "path": "/dns-query" }
+            ],
+            "rules": [
+              { "domain_suffix": ["corp.internal"], "action": "route", "server": "system" }
+            ],
+            "final": "remote-dns"
+          },
+          "route": {
+            "default_domain_resolver": "remote-dns",
+            "final": "Proxy",
+            "rule_set": [
+              { "tag": "cn-direct", "type": "inline", "rules": [{ "domain_suffix": ["cn", "qq.com"] }] },
+              { "tag": "geoip-cn", "type": "inline", "rules": [{ "ip_cidr": ["114.114.114.0/24"] }] }
+            ],
+            "rules": [
+              { "action": "sniff" },
+              { "protocol": "dns", "action": "hijack-dns" },
+              { "clash_mode": "Direct", "action": "route", "outbound": "DIRECT" },
+              { "clash_mode": "Global", "action": "route", "outbound": "Proxy" },
+              { "domain_suffix": ["baidu.com"], "action": "route", "outbound": "DIRECT" },
+              { "rule_set": ["cn-direct", "geoip-cn"], "action": "route", "outbound": "DIRECT" },
+              { "rule_set": ["geoip-cn"], "action": "route", "outbound": "DIRECT" },
+              { "ip_is_private": true, "action": "route", "outbound": "DIRECT" },
+              { "process_name": ["WeChat"], "action": "route", "outbound": "DIRECT" },
+              {
+                "type": "logical",
+                "mode": "and",
+                "rules": [{ "domain_suffix": ["steampowered.com"] }, { "port": [27015] }],
+                "action": "route",
+                "outbound": "DIRECT"
+              },
+              {
+                "type": "logical",
+                "mode": "or",
+                "rules": [{ "domain_suffix": ["apple.com"] }, { "ip_cidr": ["17.0.0.0/8"] }],
+                "action": "route",
+                "outbound": "DIRECT"
+              }
+            ]
+          }
+        }
+        """
+
+        let (editor, tempDir) = try await TidewayCSTTestHarness.makeEditor(initialJSONC: initialJSONC, label: "direct-local-dns")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // 1. Apply Cloudflare DoH + AliDNS 223.5.5.5 UDP direct local DNS + FakeIP + Hosts.
+        try await TidewayCSTModel.applyDNSSettings(
+            editor,
+            preset: .cloudflare,
+            customDoHURL: "",
+            directPreset: .alidnsUDP,
+            customDirectDNS: "",
+            fakeIP: true,
+            strategy: "prefer_ipv4",
+            hosts: [TidewayHostMapping(domain: "nas.local", ips: ["192.168.1.10"])]
+        )
+
+        var root = try TidewayCSTTestHarness.rootJSONObject(editor)
+        var dns = try #require(root["dns"] as? [String: Any])
+        var servers = try #require(dns["servers"] as? [[String: Any]])
+        var dnsRules = try #require(dns["rules"] as? [[String: Any]])
+        let outbounds = try #require(root["outbounds"] as? [[String: Any]])
+        let route = try #require(root["route"] as? [String: Any])
+
+        // Direct server configured cleanly without detour (sing-box 1.14 forbids empty direct detour).
+        let directServer = try #require(servers.first { ($0["tag"] as? String) == "direct-dns" })
+        #expect((directServer["type"] as? String) == "udp")
+        #expect((directServer["server"] as? String) == "223.5.5.5")
+        #expect((directServer["server_port"] as? Int) == 53)
+        #expect(directServer["detour"] == nil)
+
+        // DIRECT outbound and route.default_domain_resolver must switch away from remote-dns -> direct-dns.
+        let directOutbound = try #require(outbounds.first { ($0["tag"] as? String) == "DIRECT" })
+        #expect((directOutbound["domain_resolver"] as? String) == "direct-dns")
+        #expect((route["default_domain_resolver"] as? String) == "direct-dns")
+
+        // Verify rule ordering: tideway-hosts -> user corp.internal -> direct-dns rules -> fakeip-dns.
+        let hostsIdx = try #require(dnsRules.firstIndex { ($0["server"] as? String) == "tideway-hosts" })
+        let userIdx = try #require(dnsRules.firstIndex { ($0["domain_suffix"] as? [String]) == ["corp.internal"] })
+        let directBaiduIdx = try #require(dnsRules.firstIndex {
+            ($0["server"] as? String) == "direct-dns" && ($0["domain_suffix"] as? [String]) == ["baidu.com"]
+        })
+        let directRSIdx = try #require(dnsRules.firstIndex {
+            ($0["server"] as? String) == "direct-dns" && ($0["rule_set"] as? [String]) == ["cn-direct"]
+        })
+        let directAppleIdx = try #require(dnsRules.firstIndex {
+            ($0["server"] as? String) == "direct-dns" && ($0["domain_suffix"] as? [String]) == ["apple.com"]
+        })
+        let fakeIPIdx = try #require(dnsRules.firstIndex { ($0["server"] as? String) == "fakeip-dns" })
+        #expect(hostsIdx < userIdx)
+        #expect(userIdx < directBaiduIdx)
+        #expect(directBaiduIdx < fakeIPIdx)
+        #expect(directRSIdx < fakeIPIdx)
+        #expect(directAppleIdx < fakeIPIdx)
+        #expect(dnsRules.contains { ($0["server"] as? String) == "direct-dns" && ($0["clash_mode"] as? String) == "Direct" })
+
+        // Pure-IP rule_set, ip_is_private, process_name, and port-bound logical AND must NOT enter dns.rules.
+        #expect(!dnsRules.contains { ($0["rule_set"] as? [String] ?? []).contains("geoip-cn") })
+        #expect(!dnsRules.contains { $0["ip_is_private"] != nil })
+        #expect(!dnsRules.contains { $0["process_name"] != nil })
+        #expect(!dnsRules.contains { ($0["domain_suffix"] as? [String]) == ["steampowered.com"] })
+
+        let proj1 = TidewayCSTModel.inspect(editor)
+        #expect(proj1.networkDNS.dnsPreset == .cloudflare)
+        #expect(proj1.networkDNS.directDNSPreset == .alidnsUDP)
+        #expect(proj1.networkDNS.customDirectDNSAddress.isEmpty)
+
+        try runCoreChecks(label: "direct-dns-alidns-udp", data: try editor.serializedNative(try editor.rootReference()), dir: tempDir)
+
+        // 2. Dynamic rule sync: adding a DIRECT rule mirrors to dns.rules; switching target to Proxy removes it.
+        var newDirect = TidewayRuleDraft()
+        newDirect.kind = .domainSuffix
+        newDirect.matchValue = "bilibili.com"
+        newDirect.targetPolicy = "DIRECT"
+        try await TidewayCSTModel.upsertRule(editor, draft: newDirect)
+
+        root = try TidewayCSTTestHarness.rootJSONObject(editor)
+        dns = try #require(root["dns"] as? [String: Any])
+        dnsRules = try #require(dns["rules"] as? [[String: Any]])
+        #expect(dnsRules.contains {
+            ($0["server"] as? String) == "direct-dns" && ($0["domain_suffix"] as? [String]) == ["bilibili.com"]
+        })
+
+        let addedIdx = try #require(TidewayCSTModel.rawRouteRules(editor).firstIndex {
+            ($0["domain_suffix"] as? [String]) == ["bilibili.com"]
+        })
+        try await TidewayCSTModel.updateRuleTarget(editor, index: addedIdx, targetPolicy: "Proxy")
+        root = try TidewayCSTTestHarness.rootJSONObject(editor)
+        dns = try #require(root["dns"] as? [String: Any])
+        dnsRules = try #require(dns["rules"] as? [[String: Any]])
+        #expect(!dnsRules.contains { ($0["domain_suffix"] as? [String]) == ["bilibili.com"] })
+
+        // 3. Custom direct DNS formats: IP:port, domain-based DoH/DoT, and round-trip inspect + sing-box check.
+        try await TidewayCSTModel.applyDNSSettings(
+            editor,
+            preset: .custom,
+            customDoHURL: "https://dns.quad9.net/dns-query",
+            directPreset: .custom,
+            customDirectDNS: "192.168.1.1:5353",
+            fakeIP: false,
+            strategy: "prefer_ipv4",
+            hosts: []
+        )
+        root = try TidewayCSTTestHarness.rootJSONObject(editor)
+        dns = try #require(root["dns"] as? [String: Any])
+        servers = try #require(dns["servers"] as? [[String: Any]])
+        let customDirectUDP = try #require(servers.first { ($0["tag"] as? String) == "direct-dns" })
+        #expect((customDirectUDP["type"] as? String) == "udp")
+        #expect((customDirectUDP["server"] as? String) == "192.168.1.1")
+        #expect((customDirectUDP["server_port"] as? Int) == 5353)
+        let remoteQuad9 = try #require(servers.first { ($0["tag"] as? String) == "remote-dns" })
+        #expect((remoteQuad9["domain_resolver"] as? String) == "direct-dns")
+        let proj2 = TidewayCSTModel.inspect(editor)
+        #expect(proj2.networkDNS.directDNSPreset == .custom)
+        #expect(proj2.networkDNS.customDirectDNSAddress == "192.168.1.1:5353")
+        try runCoreChecks(label: "direct-dns-custom-ip-port", data: try editor.serializedNative(try editor.rootReference()), dir: tempDir)
+
+        try await TidewayCSTModel.applyDNSSettings(
+            editor,
+            preset: .cloudflare,
+            customDoHURL: "",
+            directPreset: .custom,
+            customDirectDNS: "tls://dns.alidns.com",
+            fakeIP: false,
+            strategy: "prefer_ipv4",
+            hosts: []
+        )
+        root = try TidewayCSTTestHarness.rootJSONObject(editor)
+        dns = try #require(root["dns"] as? [String: Any])
+        servers = try #require(dns["servers"] as? [[String: Any]])
+        let customDirectDoT = try #require(servers.first { ($0["tag"] as? String) == "direct-dns" })
+        #expect((customDirectDoT["type"] as? String) == "tls")
+        #expect((customDirectDoT["server"] as? String) == "dns.alidns.com")
+        #expect((customDirectDoT["server_port"] as? Int) == 853)
+        #expect((customDirectDoT["domain_resolver"] as? String) == "system")
+        let proj3 = TidewayCSTModel.inspect(editor)
+        #expect(proj3.networkDNS.directDNSPreset == .custom)
+        #expect(proj3.networkDNS.customDirectDNSAddress == "tls://dns.alidns.com")
+        try runCoreChecks(label: "direct-dns-custom-dot", data: try editor.serializedNative(try editor.rootReference()), dir: tempDir)
+
+        // 4. Invalid custom direct DNS addresses reject cleanly with zero CST mutation.
+        let beforeBadBytes = try editor.serializedNative(try editor.rootReference())
+        for bad in ["", "ftp://223.5.5.5", "223.5.5.5:99999", "223.5.5.5:0", "not-an-ip-without-scheme"] {
+            await #expect(throws: NativeUIFailure.self) {
+                try await TidewayCSTModel.applyDNSSettings(
+                    editor,
+                    preset: .cloudflare,
+                    customDoHURL: "",
+                    directPreset: .custom,
+                    customDirectDNS: bad,
+                    fakeIP: false,
+                    strategy: "prefer_ipv4",
+                    hosts: []
+                )
+            }
+        }
+        let afterBadBytes = try editor.serializedNative(try editor.rootReference())
+        #expect(afterBadBytes == beforeBadBytes)
+    }
+
     @Test("T5-CST: DST-PORT validates multi-range, mixed, and invalid tokens and upsertProxyNode rejects policy group/reserved tag collisions")
     @MainActor
     func dstPortValidationAndOutboundTagCollision() async throws {
